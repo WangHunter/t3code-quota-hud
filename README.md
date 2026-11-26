@@ -1,0 +1,148 @@
+# t3code-quota-hud
+
+[![Version](https://img.shields.io/badge/version-0.1.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
+[![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
+
+面向 **T3 Code** 桌面端的非侵入式**订阅额度看板 + 实时 Token 遥测 HUD 插件**（零修改 `app.asar` / `server.asar`，基于本地 CDP 热注入与只读 SQLite / 本地日志解析）。
+
+> A non-invasive local subscription quota HUD & real-time token telemetry overlay for **T3 Code**, powered by local CDP hot-injection and read-only SQLite/JSONL telemetry parsing. Zero binary/asar patching, zero credential access, lossless one-command uninstall.
+
+---
+
+## 核心特性
+
+### 1. 订阅额度看板（Quota HUD）
+- **左下角常驻额度卡片**：挂载在侧边栏底部，实时显示周限额与 5h 限额剩余百分比、红/橙/绿三级预警色及重置倒计时。
+- **多订阅自动跟随 & 一键锁定**：直接复用 T3 Code 服务端推送的前端 `usageLimits` 状态（原生兼容 **Antigravity、ChatGPT / Codex、Claude** 及外部 Hub 配额源），默认自动跟随当前对话所选 Provider 切换；弹窗中可一键锁定指定主力账号。
+- **自动隐藏无额度占位项**：仅展示实际返回了配额窗口的订阅账号，节省界面空间。
+- **三种样式 + 窄边栏自适应**：支持 `进度条 / 圆环 / 极简` 三种外观，侧边栏宽度 `< 110px` 时自动折叠为紧凑双圆环。
+- **顶栏独立模型池胶囊**：当 Antigravity 对话切换到独立计费池（如 Claude / GPT / Argon / 3P）时，顶栏自动浮现该池剩余额度胶囊。
+- **详情浮窗**：支持 Antigravity 分池卡片（Gemini / Claude & GPT，周限额优先）、原生刷新命令触发及一键跳转 T3 Code 用量页，完整继承 T3 Code 日夜与自定义主题 CSS 变量。
+
+### 2. 输入框底栏实时遥测胶囊与详情卡（Telemetry HUD）
+- **底栏低干扰状态胶囊**：展示上下文占用圆环 + `tok/s · TTFT`，流式输出时带实时状态呼吸灯。
+- **悬浮详情卡**：
+  - **当前轮次**：轮次/步数/总耗时、生成速度（流式 | 端到端）、响应耗时（TTFT | 流式 | 总计）、本轮净增与缓存率徽章、思考链 vs 正文/工具双色输出比例条。
+  - **会话总计**：总提问轮数 / 总调用次数、上下文进度条与占比、全轮次平均缓存率。
+- **多 Provider 数据融合**：
+  - **Antigravity**：只读解析 `antigravity-acp/conversations/<id>.db`（SQLite + Protobuf `gen_metadata`）。
+  - **Codex / Claude**：只读解析本地会话 JSONL 与 T3 `statev2.sqlite` 的 `contextUsage`，并结合前端流式计时补全实时指标。
+
+### 3. 无侵入架构与热重载
+- **零修改安装包**：不触碰 `app.asar` / `server.asar` 与代码签名，T3 Code 版本更新不会丢失插件。
+- **独立守护进程**：Windows 下注册用户级计划任务 `T3LocalUiDaemon`（无黑框 `wscript.exe` 托管 + 5 分钟保活），脱离 T3 Code 进程树与 Job Object，重启客户端不掉线。
+- **零外部 npm 依赖**：纯 Node.js 22+ 原生模块（`node:sqlite`、原生 `WebSocket`、`node:http`）。
+
+---
+
+## 工作原理
+
+```mermaid
+flowchart LR
+  T3["T3 Code Desktop (Electron)"] -- "DevToolsActivePort (CDP)" --> Daemon["core/daemon.mjs"]
+  Daemon -- "Runtime.evaluate 热注入" --> UI["core/runtime.js + theme.css"]
+  UI -- "只读 React Fiber / Effect-Atom" --> Quotas["T3 原生 usageLimits 状态"]
+  UI -- "127.0.0.1 + 随机 Token API" --> Daemon
+  Daemon -- "只读解析 (node:sqlite / JSONL)" --> Logs["statev2.sqlite + Antigravity/Codex/Claude 日志"]
+```
+
+---
+
+## 环境要求
+
+- **Node.js `>= 22.13.0`**（需要内置 `node:sqlite` 与原生 `WebSocket`）
+- **T3 Code 桌面端**（Windows 已完整支持计划任务保活与快捷方式修补；macOS 支持启动与手动管理）
+
+---
+
+## 快速开始
+
+```bash
+git clone https://github.com/WangHunter/t3code-quota-hud.git
+cd t3code-quota-hud
+
+# 1. 环境体检
+node install.mjs doctor
+
+# 2. 一键安装（部署到 ~/.t3/local-ui、修补快捷方式添加 --remote-debugging-port=0、注册并启动守护进程）
+node install.mjs install
+
+# 3. 若 T3 Code 当前未带调试端口运行，请在空闲时重启一次 T3 Code（Windows 下支持在内置终端直接运行）：
+node install.mjs relaunch
+
+# 4. 验收注入状态
+node install.mjs verify
+```
+
+### 日常管理命令
+
+```bash
+node install.mjs status        # 查看守护进程、计划任务与 CDP 连接状态
+node install.mjs verify        # 校验页面内样式、额度卡片、遥测胶囊与订阅源数量
+node install.mjs start-daemon  # 启动后台守护进程
+node install.mjs stop-daemon   # 停止后台守护进程
+node install.mjs uninstall     # 无损卸载（立即清理页面 UI、停守护进程、删计划任务、还原快捷方式）
+node install.mjs uninstall --purge  # 卸载并一并清除 ~/.t3/local-ui/user/config.json
+```
+
+---
+
+## 配置项
+
+用户配置保存在 `~/.t3/local-ui/user/config.json`（升级时保留，弹窗内修改也会自动持久化）：
+
+```json
+{
+  "enabled": true,
+  "language": "zh-CN",
+  "modules": {
+    "quotaBar": true,
+    "headerPoolPill": true,
+    "telemetryPill": true
+  },
+  "quota": {
+    "style": "bar",
+    "clickAction": "popover",
+    "show5hReset": false,
+    "autoFollowProvider": true,
+    "pinnedProviderId": null,
+    "warnThresholdPct": 25,
+    "critThresholdPct": 10
+  },
+  "telemetry": {
+    "pollIntervalMs": 2000,
+    "showContextRing": true,
+    "showInDraft": false
+  }
+}
+```
+
+---
+
+## 开发与测试
+
+```bash
+npm test
+```
+
+详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 安全边界与免责声明
+
+- **严格红线**：本项目**绝不**包含任何读取/导出 OAuth 凭据或 API Key、篡改/代理上游模型请求、绕过配额限制、自动操控对话流，或修改/重打包客户端 `.asar` 安装包的功能。
+- **免责声明**：本项目为独立开源社区辅助工具，与 T3 Code 及任何模型服务商无官方关联。运行时前端注入依赖客户端调试端口与内部状态结构，可能随上游版本更新需要适配；软件按「现状（AS IS）」提供，可随时通过 `node install.mjs uninstall` 一键无损还原。
+
+---
+
+## 致谢
+
+- 灵感与部分设计理念致敬社区项目 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) 与 [`ghang/ghang-antigravity-local-ui`](https://github.com/ghang/ghang-antigravity-local-ui)。
+- 感谢 [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) 提供的优秀多 Agent 控制平面。
+
+## 许可证
+
+基于 [MIT License](LICENSE) 开源。

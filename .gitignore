@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Logs & runtime state
+*.log
+*.pid
+daemon-state.json
+shortcuts-backup.json
+.cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.tmp

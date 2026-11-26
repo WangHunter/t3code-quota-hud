@@ -1,0 +1,41 @@
+{
+  "name": "t3code-quota-hud",
+  "version": "0.1.0",
+  "description": "Non-invasive subscription quota dashboard and real-time token telemetry HUD for T3 Code (via local CDP hot-injection).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WangHunter/t3code-quota-hud.git"
+  },
+  "homepage": "https://github.com/WangHunter/t3code-quota-hud#readme",
+  "bugs": {
+    "url": "https://github.com/WangHunter/t3code-quota-hud/issues"
+  },
+  "keywords": [
+    "t3code",
+    "quota",
+    "telemetry",
+    "hud",
+    "electron",
+    "cdp",
+    "antigravity",
+    "codex",
+    "claude-code",
+    "token-tracker"
+  ],
+  "author": "WangHunter",
+  "license": "MIT",
+  "scripts": {
+    "doctor": "node install.mjs doctor",
+    "install-plugin": "node install.mjs install",
+    "status": "node install.mjs status",
+    "verify": "node install.mjs verify",
+    "relaunch": "node install.mjs relaunch",
+    "uninstall-plugin": "node install.mjs uninstall",
+    "daemon": "node core/daemon.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import { loadConfig, mergeConfig, saveConfig } from '../core/config.mjs';
+import { buildInjectionBundle } from '../core/daemon.mjs';
+import {
+  addCdpArgToString,
+  buildDaemonVbsContent,
+  buildScheduledTaskXml,
+  buildWindowsProxyEnvironmentScript,
+  removeCdpArgFromString
+} from '../install.mjs';
+
+test('config merge, save, and reload round-trip', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-cfg-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const saved = saveConfig(
+      {
+        language: 'en',
+        quota: { style: 'ring', show5hReset: true, autoFollowProvider: false, pinnedProviderId: 'antigravity' }
+      },
+      cfgPath
+    );
+    assert.equal(saved.language, 'en');
+    assert.equal(saved.quota.style, 'ring');
+    assert.equal(saved.quota.show5hReset, true);
+    assert.equal(saved.quota.pinnedProviderId, 'antigravity');
+
+    const reloaded = loadConfig(cfgPath);
+    assert.deepEqual(reloaded, saved);
+
+    const clamped = mergeConfig({ telemetry: { pollIntervalMs: 50 }, quota: { warnThresholdPct: 999 } });
+    assert.equal(clamped.telemetry.pollIntervalMs, 800);
+    assert.equal(clamped.quota.warnThresholdPct, 80);
+    const profile = { instanceId: 'antigravity', fingerprint: 'test-fingerprint', plan: 'Pro', maskedEmail: 'te***@example.com' };
+    assert.deepEqual(mergeConfig({ quota: { antigravityProfile: profile } }).quota.antigravityProfile, profile);
+    assert.equal(mergeConfig({
+      quota: { antigravityProfile: { ...profile, maskedEmail: 'test@example.com' } }
+    }).quota.antigravityProfile.maskedEmail, '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows shortcut CDP argument add/remove is idempotent and lossless', () => {
+  assert.equal(addCdpArgToString(''), '--remote-debugging-port=0');
+  assert.equal(addCdpArgToString('--foo'), '--foo --remote-debugging-port=0');
+  assert.equal(addCdpArgToString('--foo --remote-debugging-port=0'), '--foo --remote-debugging-port=0');
+  assert.equal(removeCdpArgFromString('--foo --remote-debugging-port=0 --bar'), '--foo --bar');
+  assert.equal(removeCdpArgFromString('--remote-debugging-port=9222'), '');
+});
+
+test('buildInjectionBundle emits syntactically valid browser JS', () => {
+  const bundle = buildInjectionBundle('http://127.0.0.1:45678', 'test-token-123');
+  assert.ok(bundle.version.startsWith('0.1.0-'));
+  assert.ok(bundle.script.includes('__T3LUI_BOOT__'));
+  assert.ok(bundle.script.includes('__T3LUI_QUOTA_LOGIC__'));
+  assert.ok(bundle.script.includes('#t3lui-sidebar-quota'));
+  assert.ok(bundle.script.includes('__t3LocalUiTeardown'));
+  // Parse syntax via Function constructor (does not execute)
+  assert.doesNotThrow(() => new Function(bundle.script));
+});
+
+test('injected telemetry polls the thread from desktop, web and linked routes', () => {
+  const bundle = buildInjectionBundle('http://127.0.0.1:45678', 'test-token');
+  const envId = '11111111-1111-4111-8111-111111111111';
+  const threadId = '22222222-2222-4222-8222-222222222222';
+  const routes = [
+    [`t3code://app/#/${envId}/${threadId}?tab=chat`, threadId],
+    [`http://localhost/${envId}/${threadId}`, threadId],
+    [`t3code://app/#/linked/relay/${envId}/${threadId}`, threadId],
+    [`t3code://app/#/${envId}`, null]
+  ];
+  for (const [url, expected] of routes) {
+    const window = { location: new URL(url) };
+    window.top = window;
+    const mount = { appendChild() {} };
+    const document = {
+      head: mount,
+      body: mount,
+      getElementById: () => null,
+      querySelector: () => null,
+      createElement: () => ({ setAttribute() {}, addEventListener() {}, classList: { contains: () => false } }),
+      addEventListener() {}
+    };
+    const requests = [];
+    const result = vm.runInNewContext(bundle.script, {
+      window,
+      document,
+      setInterval() {},
+      fetch(url) {
+        requests.push(new URL(url).searchParams.get('threadId'));
+        return new Promise(() => {});
+      }
+    });
+    assert.equal(result.status, 'injected', result.error);
+    assert.deepEqual(requests, expected ? [expected] : []);
+  }
+});
+
+test('Windows relaunch passes proxy values literally to PowerShell', { skip: process.platform !== 'win32' }, () => {
+  const proxy = "http://user: p'$`%&汉字@127.0.0.1:2080";
+  const lines = buildWindowsProxyEnvironmentScript({
+    HTTPS_PROXY: proxy,
+    NO_PROXY: 'localhost,127.0.0.1',
+    NODE_USE_ENV_PROXY: '1',
+    UNRELATED: 'do not forward'
+  });
+  assert.equal(lines.length, 3);
+  const ps = [...lines, '$env:HTTPS_PROXY', '$env:NO_PROXY', '$env:NODE_USE_ENV_PROXY'].join('\n');
+  const encoded = Buffer.from("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + ps, 'utf16le').toString('base64');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [proxy, 'localhost,127.0.0.1', '1']);
+});
+
+test('buildDaemonVbsContent starts with BOM, doubles quotes, and hides console window', () => {
+  const vbs = buildDaemonVbsContent('C:\\Program Files\\Node "v22"\\node.exe', 'C:\\Users\\demo\\.t3\\local-ui\\core\\daemon.mjs');
+  assert.ok(vbs.startsWith('\uFEFF'));
+  assert.ok(vbs.includes('CreateObject("WScript.Shell")'));
+  assert.ok(vbs.includes('WshShell.Run ""'));
+  assert.ok(vbs.includes('""C:\\Program Files\\Node ""v22""\\node.exe"" ""C:\\Users\\demo\\.t3\\local-ui\\core\\daemon.mjs""'));
+  assert.ok(vbs.trimEnd().endsWith(', 0, False'));
+});
+
+test('buildScheduledTaskXml generates valid UTF-16 Task Scheduler XML with optional triggers', () => {
+  const xmlWithTriggers = buildScheduledTaskXml({
+    taskName: 'T3LocalUiDaemon',
+    vbsPath: 'C:\\Users\\demo\\.t3\\local-ui\\T3LocalUiDaemon.vbs',
+    userAuthor: 'PC\\demo',
+    principalId: 'S-1-5-21-1234',
+    userSid: 'S-1-5-21-1234',
+    includeTriggers: true,
+    startBoundary: '2026-11-26T11:00:00'
+  });
+
+  assert.ok(xmlWithTriggers.startsWith('\uFEFF<?xml version="1.0" encoding="UTF-16"?>'));
+  assert.ok(xmlWithTriggers.includes('<URI>\\T3LocalUiDaemon</URI>'));
+  assert.ok(xmlWithTriggers.includes('<Command>wscript.exe</Command>'));
+  assert.ok(xmlWithTriggers.includes('T3LocalUiDaemon.vbs'));
+  assert.ok(xmlWithTriggers.includes('S:(ML;;NW;;;ME)'));
+  assert.ok(xmlWithTriggers.includes('(A;;FA;;;S-1-5-21-1234)'));
+  assert.ok(xmlWithTriggers.includes('<LogonTrigger>'));
+  assert.ok(xmlWithTriggers.includes('<Interval>PT5M</Interval>'));
+  assert.ok(xmlWithTriggers.includes('<StateChange>SessionUnlock</StateChange>'));
+
+  const xmlNoTriggers = buildScheduledTaskXml({
+    taskName: 'T3LocalUiRelaunch',
+    vbsPath: 'C:\\Temp\\relaunch.vbs',
+    userAuthor: 'PC\\demo',
+    principalId: 'S-1-5-21-1234',
+    userSid: 'S-1-5-21-1234',
+    includeTriggers: false
+  });
+  assert.ok(xmlNoTriggers.includes('<URI>\\T3LocalUiRelaunch</URI>'));
+  assert.ok(xmlNoTriggers.includes('<Triggers />'));
+  assert.ok(!xmlNoTriggers.includes('<LogonTrigger>'));
+  assert.ok(!xmlNoTriggers.includes('<TimeTrigger>'));
+});

@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "language": "zh-CN",
+  "modules": {
+    "quotaBar": true,
+    "headerPoolPill": true,
+    "telemetryPill": true
+  },
+  "quota": {
+    "style": "bar",
+    "clickAction": "popover",
+    "show5hReset": false,
+    "autoFollowProvider": true,
+    "pinnedProviderId": null,
+    "warnThresholdPct": 25,
+    "critThresholdPct": 10
+  },
+  "telemetry": {
+    "pollIntervalMs": 2000,
+    "showContextRing": true,
+    "showInDraft": false
+  }
+}
