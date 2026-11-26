@@ -7,7 +7,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
 
-A non-invasive **subscription quota dashboard + real-time token telemetry HUD** for **T3 Code** desktop — powered by local CDP hot-injection and read-only SQLite/JSONL telemetry parsing. Zero binary/`asar` patching, zero credential access, automatic self-healing across T3 Code updates, and one-command lossless uninstall.
+A subscription quota dashboard and token telemetry HUD for T3 Code, using local CDP injection and SQLite/JSONL telemetry.
+
+---
+
+## Screenshots
+
+| Sidebar Quota Card | Multi-Account & Pool Popover | Real-Time Token Telemetry HUD |
+| :---: | :---: | :---: |
+| ![Sidebar Quota Card](docs/screenshots/quota-card.png) | ![Quota Popover](docs/screenshots/quota-popover.png) | ![Telemetry Popover](docs/screenshots/telemetry-popover.png) |
 
 ---
 
@@ -16,7 +24,7 @@ A non-invasive **subscription quota dashboard + real-time token telemetry HUD** 
 ### 1. Subscription Quota HUD
 - **Persistent Sidebar Quota Card**: Mounted cleanly above the sidebar footer, showing weekly and 5-hour remaining percentages, color-coded health thresholds (green / amber / red), and reset countdowns.
 - **Multi-Provider Auto-Follow & Pinning**: Reuses T3 Code's native frontend `usageLimits` state across **Antigravity**, **ChatGPT / Codex**, **Claude**, and external hub sources. Automatically follows the active thread's provider by default, with one-click pinning in the popover.
-- **Read-Only Antigravity Local Cache Fallback**: On T3 Code builds that do not probe Antigravity limits directly (such as Nightly builds after upstream `#42854`), automatically mirrors the already-rendered quota snapshot (`ag-quota-cache-v1`) from local Antigravity Desktop storage strictly read-only — without touching OAuth credentials or making extra network calls.
+- **Antigravity quota lookup**: When native limits are unavailable, the daemon reads the locally saved T3 Antigravity access token and queries Google's quota endpoints using curl. A local Antigravity snapshot is used if the lookup fails or the token expires. The token is not persisted by the plugin.
 - **Clean Empty-Provider Filtering**: Hides enabled providers that do not report quota windows to keep the popover compact.
 - **Three Display Styles + Narrow-Sidebar Auto-Collapse**: Switch between `Bar`, `Ring`, and `Compact` styles live; automatically collapses into concentric dual rings when sidebar width `< 110px`.
 - **Header Independent Pool Capsule**: Displays a floating remaining-quota pill in the chat header whenever an Antigravity thread switches to an independent billing pool (Claude / GPT / Argon / 3P).
@@ -144,7 +152,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGEL
 
 ## Safety Boundary & Disclaimer
 
-- **Strict Redlines**: This project **never** reads or exports OAuth credentials/API keys, proxies or modifies upstream model requests, bypasses rate limits, automates chat turns, or patches client `.asar`/binary files.
+- **Credentials**: Antigravity quota lookup reads the local T3 access token and sends it to Google's quota endpoints. It does not refresh tokens. Quota lookup uses the configured proxy when present.
 - **Disclaimer**: `t3code-quota-hud` is an independent open-source community utility with no affiliation to T3 Code or any model provider. Runtime UI injection relies on Electron's local debugging port and internal DOM/state shapes that may change in future releases. Provided "AS IS" — run `node install.mjs uninstall` at any time to restore cleanly.
 
 ---
