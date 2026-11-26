@@ -29,6 +29,7 @@ const JSON_MODE = args.includes('--json');
 const FORCE = args.includes('--force');
 const NO_STARTUP = args.includes('--no-startup');
 const PURGE = args.includes('--purge');
+const AUTO_RELAUNCH = args.includes('--relaunch');
 
 const DAEMON_TASK_NAME = 'T3LocalUiDaemon';
 const RELAUNCH_TASK_NAME = 'T3LocalUiRelaunch';
@@ -664,7 +665,7 @@ async function cmdInstall() {
   };
 
   out(result, [
-    '=== t3code-local-ui Installed ===',
+    '=== t3code-quota-hud Installed ===',
     `Install Dir  : ${pluginHome}`,
     `Config File  : ${userCfgPath}`,
     `Shortcuts    : ${shortcutRes.patched.length} patched (--remote-debugging-port=0)`,
@@ -673,7 +674,7 @@ async function cmdInstall() {
       : []),
     `Daemon       : ${daemonStatus.running ? `Running (pid=${daemonStatus.state.pid}, port=${daemonStatus.state.port}, via=${daemonStatus.launchMethod})` : 'Failed to start'}`,
     `CDP Status   : ${cdpStatus}`,
-    ...(cdpStatus === 'missing_opt_in_flag'
+    ...(cdpStatus === 'missing_opt_in_flag' && !AUTO_RELAUNCH
       ? [
           '',
           'Next Step: T3 Code is currently running without --remote-debugging-port=0.',
@@ -682,6 +683,10 @@ async function cmdInstall() {
         ]
       : [])
   ]);
+
+  if (AUTO_RELAUNCH && cdpStatus === 'missing_opt_in_flag') {
+    await cmdRelaunch();
+  }
 }
 
 async function cmdStatus() {

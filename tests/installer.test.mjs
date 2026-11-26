@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { loadConfig, mergeConfig, saveConfig } from '../core/config.mjs';
-import { buildInjectionBundle } from '../core/daemon.mjs';
+import { buildInjectionBundle, evaluateColdStartRelaunchDecision } from '../core/daemon.mjs';
 import {
   addCdpArgToString,
   buildDaemonVbsContent,
@@ -57,7 +57,7 @@ test('Windows shortcut CDP argument add/remove is idempotent and lossless', () =
 
 test('buildInjectionBundle emits syntactically valid browser JS', () => {
   const bundle = buildInjectionBundle('http://127.0.0.1:45678', 'test-token-123');
-  assert.ok(bundle.version.startsWith('0.1.0-'));
+  assert.ok(bundle.version.startsWith('0.2.0-'));
   assert.ok(bundle.script.includes('__T3LUI_BOOT__'));
   assert.ok(bundle.script.includes('__T3LUI_QUOTA_LOGIC__'));
   assert.ok(bundle.script.includes('#t3lui-sidebar-quota'));
@@ -164,4 +164,45 @@ test('buildScheduledTaskXml generates valid UTF-16 Task Scheduler XML with optio
   assert.ok(xmlNoTriggers.includes('<Triggers />'));
   assert.ok(!xmlNoTriggers.includes('<LogonTrigger>'));
   assert.ok(!xmlNoTriggers.includes('<TimeTrigger>'));
+});
+
+test('evaluateColdStartRelaunchDecision enforces startup window, WAL write, and cooldown guards', () => {
+  const now = 1_700_000_000_000;
+  const baseProc = {
+    pid: 1234,
+    exePath: 'C:\\Apps\\T3 Code (Nightly).exe',
+    hasCdpFlag: false,
+    hasUpdatedFlag: true,
+    elapsedSec: 5
+  };
+
+  // Fresh --updated start within 25s -> allowed
+  assert.deepEqual(evaluateColdStartRelaunchDecision(baseProc, { nowMs: now }), {
+    allow: true,
+    reason: 'cold-start-post-update'
+  });
+
+  // Already has CDP -> blocked
+  assert.equal(
+    evaluateColdStartRelaunchDecision({ ...baseProc, hasCdpFlag: true }, { nowMs: now }).reason,
+    'already-has-cdp'
+  );
+
+  // Outside cold-start window (active user session) -> blocked & ignored
+  assert.equal(
+    evaluateColdStartRelaunchDecision({ ...baseProc, hasUpdatedFlag: false, elapsedSec: 15 }, { nowMs: now }).reason,
+    'outside-cold-start-window'
+  );
+
+  // Active WAL write after process birth -> blocked
+  assert.equal(
+    evaluateColdStartRelaunchDecision(baseProc, { nowMs: now, walMtimeMs: now - 1000 }).reason,
+    'active-wal-write'
+  );
+
+  // Within 60s cooldown -> blocked
+  assert.equal(
+    evaluateColdStartRelaunchDecision(baseProc, { nowMs: now, lastRelaunchAtMs: now - 10000 }).reason,
+    'cooldown-guard'
+  );
 });

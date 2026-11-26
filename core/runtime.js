@@ -30,6 +30,8 @@
   let state = {
     threadId: null,
     accounts: [],
+    fallbackAccounts: [],
+    lastFallbackFetchAt: 0,
     primaryAccount: null,
     activeProviderInstanceId: null,
     activeDriver: null,
@@ -734,6 +736,7 @@
       state.quotaRefresh = 'failed';
     }
     quotaPopover.refreshIfOpen();
+    state.lastFallbackFetchAt = 0;
     void refreshAllData();
   }
 
@@ -824,8 +827,12 @@
               const isActive = acc.id === primaryId;
               const isPinned = !config.quota?.autoFollowProvider && config.quota?.pinnedProviderId === acc.id;
               const isModelAccount = acc.driver === 'antigravity';
-              const localProfile = isModelAccount && acc.instanceId === profile?.instanceId &&
-                acc.credentialFingerprint === profile.fingerprint ? profile : null;
+              const localProfile = isModelAccount
+                ? (acc.localProfile ||
+                  (acc.instanceId === profile?.instanceId && acc.credentialFingerprint === profile.fingerprint
+                    ? profile
+                    : null))
+                : null;
               const winHtml =
                 isModelAccount ? renderModelQuotaCards(acc, tr)
                 : acc.windows.length === 0
@@ -1450,7 +1457,8 @@
       state.streamTracker.lastResult = null;
       renderTelemetryPill();
     }
-    state.accounts = readQuotasFromRegistry();
+    const hasMountedRegistry = Boolean(findAtomRegistry());
+    const nativeAccounts = readQuotasFromRegistry();
 
     if (threadId) {
       try {
@@ -1471,6 +1479,30 @@
       state.activeDriver = null;
       state.activeModel = detectComposerModelHint();
     }
+
+    const hasNativeAntigravity = nativeAccounts.some((a) => a.driver === 'antigravity' && a.windows.length > 0);
+    if (hasMountedRegistry && !hasNativeAntigravity && Date.now() - state.lastFallbackFetchAt >= 15000) {
+      state.lastFallbackFetchAt = Date.now();
+      try {
+        const fb = await daemonFetch('/api/quota-fallback');
+        if (fb?.ok && Array.isArray(fb.accounts)) {
+          state.fallbackAccounts = fb.accounts;
+        }
+      } catch {
+        // keep last known fallback accounts
+      }
+    }
+
+    const mergedAccounts = [...nativeAccounts];
+    for (const fbAcc of state.fallbackAccounts || []) {
+      const exists = mergedAccounts.some(
+        (a) => (a.driver === fbAcc.driver || a.id === fbAcc.id) && a.windows.length > 0
+      );
+      if (!exists && Array.isArray(fbAcc.windows) && fbAcc.windows.length > 0) {
+        mergedAccounts.push(fbAcc);
+      }
+    }
+    state.accounts = mergedAccounts;
 
     state.primaryAccount = Q.selectPrimaryAccount(state.accounts, {
       autoFollowProvider: config.quota?.autoFollowProvider !== false,

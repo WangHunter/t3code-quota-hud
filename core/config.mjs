@@ -8,7 +8,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   modules: {
     quotaBar: true,
     headerPoolPill: true,
-    telemetryPill: true
+    telemetryPill: true,
+    shortcutAutoHeal: true,
+    cdpAutoRelaunch: true
   },
   quota: {
     style: 'bar', // 'bar' | 'ring' | 'compact'
@@ -72,7 +74,9 @@ export function mergeConfig(raw) {
     modules: {
       quotaBar: modules.quotaBar !== false,
       headerPoolPill: modules.headerPoolPill !== false,
-      telemetryPill: modules.telemetryPill !== false
+      telemetryPill: modules.telemetryPill !== false,
+      shortcutAutoHeal: modules.shortcutAutoHeal !== false,
+      cdpAutoRelaunch: modules.cdpAutoRelaunch !== false
     },
     quota: {
       style: normalizeQuotaStyle(quota.style ?? DEFAULT_CONFIG.quota.style),

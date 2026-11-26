@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-26
+
+### Added
+- **Read-Only Antigravity Local Quota Fallback (`core/quota-fallback.mjs`, `/api/quota-fallback`)**: Automatically reads the already-rendered Antigravity quota snapshot (`ag-quota-cache-v1`) from local Antigravity Desktop storage strictly read-only when T3 Code does not expose native Antigravity `usageLimits` (e.g. Nightly builds after upstream `#42854`). Zero credential access and zero extra upstream requests.
+- **Automatic Windows Shortcut Self-Healing (`modules.shortcutAutoHeal`)**: Background daemon detects T3 Code binary updates or channel switches (Beta ↔ Nightly ↔ Stable) and re-applies `--remote-debugging-port=0` to new shortcuts automatically.
+- **Safe Cold-Start / Post-Update CDP Auto-Relaunch (`modules.cdpAutoRelaunch`)**: Automatically hands off freshly launched unflagged T3 Code instances (`--updated` within 25s / cold start within 12s) while preserving Windows system proxy env vars, guarded by active `statev2.sqlite-wal` write detection and a 60s anti-loop cooldown.
+- **One-Command Install & Agent Skill**: Added `node install.mjs install --relaunch` and [`SKILL.md`](SKILL.md) for zero-friction AI Agent installation.
+- **Bilingual Documentation**: Default English [`README.md`](README.md) with language switcher to Simplified Chinese [`README.zh-CN.md`](README.zh-CN.md).
+
 ## [0.1.0] - 2026-11-26
 
 ### Added

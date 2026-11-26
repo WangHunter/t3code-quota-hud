@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -6,18 +7,26 @@ import { CdpPageClient, discoverT3CodeTargets } from './cdp.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import {
   CORE_DIR,
+  findT3CodeExecutable,
+  findWindowsT3Shortcuts,
   getPluginHomeDir,
   getPluginLogPath,
   getPluginPidPath,
-  getPluginRuntimeStatePath
+  getPluginRuntimeStatePath,
+  getT3StateDbPath
 } from './paths.mjs';
+import { getFallbackQuotaAccounts } from './quota-fallback.mjs';
 import { getThreadTelemetry, hasSqliteSupport } from './telemetry.mjs';
 
-const DAEMON_VERSION = '0.1.0';
+const DAEMON_VERSION = '0.2.0';
 const POLL_INTERVAL_MS = 2500;
 const AUTH_TOKEN = crypto.randomBytes(24).toString('hex');
 
 const activeClients = new Map(); // targetId -> CdpPageClient
+const ignoredUnflaggedPids = new Set();
+let lastShortcutHealCheckAt = 0;
+let lastKnownExeSig = '';
+let isAutoRelaunching = false;
 let serverPort = 0;
 let currentBundle = null;
 let lastCdpStatus = {
@@ -254,6 +263,16 @@ function startHttpServer() {
         return;
       }
 
+      if (pathname === '/api/quota-fallback' && req.method === 'GET') {
+        try {
+          const accounts = await getFallbackQuotaAccounts();
+          sendJson(res, 200, { ok: true, accounts }, origin);
+        } catch (err) {
+          sendJson(res, 200, { ok: true, accounts: [], error: String(err?.message || err) }, origin);
+        }
+        return;
+      }
+
       if (pathname === '/api/verify-injection' && req.method === 'GET') {
         const results = [];
         for (const [id, client] of activeClients.entries()) {
@@ -289,6 +308,267 @@ function startHttpServer() {
   });
 }
 
+export function evaluateColdStartRelaunchDecision(proc, opts = {}) {
+  const {
+    nowMs = Date.now(),
+    ignoredPids = new Set(),
+    handledPids = [],
+    lastRelaunchAtMs = 0,
+    walMtimeMs = 0,
+    cooldownMs = 60000
+  } = opts;
+
+  if (!proc || !proc.pid || !proc.exePath) return { allow: false, reason: 'invalid-proc' };
+  if (proc.hasCdpFlag) return { allow: false, reason: 'already-has-cdp' };
+  if (ignoredPids.has(proc.pid)) return { allow: false, reason: 'ignored-pid' };
+
+  const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+  if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec < 0 || proc.elapsedSec > maxWindowSec) {
+    return { allow: false, reason: 'outside-cold-start-window', rememberIgnore: true };
+  }
+
+  const procBirthMs = nowMs - proc.elapsedSec * 1000;
+  if (walMtimeMs > 0 && walMtimeMs > procBirthMs + 1500) {
+    return { allow: false, reason: 'active-wal-write', rememberIgnore: true };
+  }
+
+  if (handledPids.includes(proc.pid) || (lastRelaunchAtMs > 0 && nowMs - lastRelaunchAtMs < cooldownMs)) {
+    return { allow: false, reason: 'cooldown-guard', rememberIgnore: true };
+  }
+
+  return {
+    allow: true,
+    reason: proc.hasUpdatedFlag ? 'cold-start-post-update' : 'cold-start-unflagged'
+  };
+}
+
+function getFileSignature(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${filePath}|${st.size}|${Math.floor(st.mtimeMs)}`;
+  } catch {
+    return '';
+  }
+}
+
+function maybeAutoHealWindowsShortcuts(cfg) {
+  if (process.platform !== 'win32') return;
+  if (cfg?.enabled === false || cfg?.modules?.shortcutAutoHeal === false) return;
+
+  const now = Date.now();
+  if (now - lastShortcutHealCheckAt < 30000) return;
+  lastShortcutHealCheckAt = now;
+
+  const exePath = findT3CodeExecutable();
+  if (!exePath) return;
+  const sig = getFileSignature(exePath);
+  if (!sig) return;
+
+  const sigFile = path.join(getPluginHomeDir(), 'shortcut-heal-state.json');
+  if (!lastKnownExeSig && fs.existsSync(sigFile)) {
+    try {
+      lastKnownExeSig = JSON.parse(fs.readFileSync(sigFile, 'utf8'))?.sig || '';
+    } catch {
+      lastKnownExeSig = '';
+    }
+  }
+  if (sig === lastKnownExeSig) return;
+
+  const shortcuts = findWindowsT3Shortcuts();
+  const backupPath = path.join(getPluginHomeDir(), 'shortcuts-backup.json');
+  let backup = {};
+  if (fs.existsSync(backupPath)) {
+    try {
+      backup = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    } catch {
+      backup = {};
+    }
+  }
+
+  let healed = 0;
+  for (const lnk of shortcuts) {
+    try {
+      const escaped = lnk.replace(/'/g, "''");
+      const res = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `$wsh = New-Object -ComObject WScript.Shell; $s = $wsh.CreateShortcut('${escaped}'); @{ TargetPath = $s.TargetPath; Arguments = $s.Arguments } | ConvertTo-Json -Compress`
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+      );
+      if (res.status !== 0 || !res.stdout) continue;
+      const info = JSON.parse(res.stdout.trim());
+      if (!info?.TargetPath || !/t3\s*code/i.test(info.TargetPath)) continue;
+      const origArgs = String(info.Arguments || '');
+      if (/--remote-debugging-port(?:=|\s|$)/i.test(origArgs)) continue;
+      if (!(lnk in backup)) backup[lnk] = { originalArguments: origArgs };
+      const nextArgs = origArgs.trim() ? `${origArgs.trim()} --remote-debugging-port=0` : '--remote-debugging-port=0';
+      const escArgs = nextArgs.replace(/'/g, "''");
+      const saveRes = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `$wsh = New-Object -ComObject WScript.Shell; $s = $wsh.CreateShortcut('${escaped}'); $s.Arguments = '${escArgs}'; $s.Save()`
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+      );
+      if (saveRes.status === 0) healed += 1;
+    } catch {
+      // ignore individual shortcut error
+    }
+  }
+
+  lastKnownExeSig = sig;
+  try {
+    fs.writeFileSync(backupPath, JSON.stringify(backup, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(
+      sigFile,
+      JSON.stringify({ sig, updatedAt: new Date().toISOString(), healed }, null, 2) + '\n',
+      'utf8'
+    );
+  } catch {
+    // ignore state persist error
+  }
+  if (healed > 0) {
+    log(`Auto-healed ${healed} Windows shortcut(s) with --remote-debugging-port=0 after T3 Code update.`);
+  }
+}
+
+function probeWindowsT3MainProcesses() {
+  if (process.platform !== 'win32') return [];
+  const ps = `
+    $procs = Get-CimInstance Win32_Process | Where-Object {
+      $_.Name -match '^T3\\s*Code' -and
+      $_.CommandLine -notmatch '--type=' -and
+      $_.CommandLine -notmatch 'server\\.asar' -and
+      $_.ExecutablePath
+    }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $out = @()
+    foreach ($p in $procs) {
+      $startMs = if ($p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() } else { 0 }
+      $elapsedSec = if ($startMs -gt 0) { [Math]::Max(0, ($now - $startMs) / 1000.0) } else { 9999 }
+      $out += @{
+        pid = [int]$p.ProcessId
+        exePath = [string]$p.ExecutablePath
+        cmd = [string]$p.CommandLine
+        elapsedSec = [double]$elapsedSec
+        hasCdpFlag = ([string]$p.CommandLine -match '--remote-debugging-port(?:=|\\s|$)')
+        hasUpdatedFlag = ([string]$p.CommandLine -match '(?:^|\\s)--updated(?:\\s|$)')
+      }
+    }
+    $out | ConvertTo-Json -Compress
+  `;
+  const res = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+    { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+  );
+  if (res.status !== 0 || !res.stdout?.trim()) return [];
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return [];
+  }
+}
+
+function maybeAutoRelaunchColdStartWithoutCdp(cfg) {
+  if (process.platform !== 'win32' || isAutoRelaunching) return;
+  if (cfg?.enabled === false || cfg?.modules?.cdpAutoRelaunch === false) return;
+
+  const procs = probeWindowsT3MainProcesses();
+  if (procs.length === 0) return;
+
+  const guardPath = path.join(getPluginHomeDir(), 'cdp-relaunch-guard.json');
+  let guard = {};
+  if (fs.existsSync(guardPath)) {
+    try {
+      guard = JSON.parse(fs.readFileSync(guardPath, 'utf8'));
+    } catch {
+      guard = {};
+    }
+  }
+  const handledPids = Array.isArray(guard.handledPids) ? guard.handledPids.map(Number).filter(Boolean) : [];
+  const lastRelaunchAtMs = Number(guard.lastRelaunchAtMs) || 0;
+
+  let walMtimeMs = 0;
+  try {
+    const walPath = `${getT3StateDbPath()}-wal`;
+    if (fs.existsSync(walPath)) walMtimeMs = fs.statSync(walPath).mtimeMs;
+  } catch {
+    walMtimeMs = 0;
+  }
+
+  for (const proc of procs) {
+    const decision = evaluateColdStartRelaunchDecision(proc, {
+      nowMs: Date.now(),
+      ignoredPids: ignoredUnflaggedPids,
+      handledPids,
+      lastRelaunchAtMs,
+      walMtimeMs
+    });
+
+    if (!decision.allow) {
+      if (decision.rememberIgnore && !ignoredUnflaggedPids.has(proc.pid)) {
+        ignoredUnflaggedPids.add(proc.pid);
+        log(
+          `Skipped cold-start CDP auto-relaunch for PID ${proc.pid} (${decision.reason}, uptime=${Math.round(proc.elapsedSec)}s).`
+        );
+      }
+      continue;
+    }
+
+    isAutoRelaunching = true;
+    ignoredUnflaggedPids.add(proc.pid);
+    try {
+      const nextGuard = {
+        lastRelaunchAtMs: Date.now(),
+        lastOldPid: proc.pid,
+        reason: decision.reason,
+        handledPids: Array.from(new Set([...handledPids.slice(-15), proc.pid]))
+      };
+      fs.writeFileSync(guardPath, JSON.stringify(nextGuard, null, 2) + '\n', 'utf8');
+
+      const escPs = (s) => String(s || '').replace(/'/g, "''");
+      const psRelaunch = [
+        `$reg = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue`,
+        `if ($reg -and $reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {`,
+        `  $p = [string]$reg.ProxyServer`,
+        `  if ($p -notmatch '://') { $p = "http://$p" }`,
+        `  $env:HTTP_PROXY = $p; $env:HTTPS_PROXY = $p; $env:http_proxy = $p; $env:https_proxy = $p`,
+        `  $env:NO_PROXY = 'localhost,127.0.0.1'; $env:no_proxy = 'localhost,127.0.0.1'`,
+        `}`,
+        `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue`,
+        `if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(1800)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`,
+        `Start-Sleep -Milliseconds 1000`,
+        `Start-Process -FilePath '${escPs(proc.exePath)}' -ArgumentList '--remote-debugging-port=0'`
+      ].join('\n');
+
+      spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psRelaunch],
+        { encoding: 'utf8', windowsHide: true, timeout: 10000 }
+      );
+      log(`Auto-relaunched T3 Code (${decision.reason}) with --remote-debugging-port=0 from ${proc.exePath}`);
+    } catch (err) {
+      log(`Auto-relaunch failed: ${String(err?.message || err)}`);
+    } finally {
+      isAutoRelaunching = false;
+    }
+    break;
+  }
+}
+
 let syncInFlight = false;
 
 async function syncTargets() {
@@ -297,8 +577,12 @@ async function syncTargets() {
   try {
     const apiBase = `http://127.0.0.1:${serverPort}`;
     currentBundle = buildInjectionBundle(apiBase, AUTH_TOKEN);
+    maybeAutoHealWindowsShortcuts(currentBundle.config);
 
     const { ports, targets } = await discoverT3CodeTargets();
+    if (targets.length === 0) {
+      maybeAutoRelaunchColdStartWithoutCdp(currentBundle.config);
+    }
     const liveIds = new Set(targets.map((t) => t.id));
 
     for (const [id, client] of activeClients.entries()) {
