@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { getTokenAnalyticsSnapshot } from './analytics.mjs';
 import { CdpPageClient, discoverT3CodeTargets } from './cdp.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import {
@@ -18,7 +19,7 @@ import {
 import { getFallbackQuotaAccounts } from './quota-fallback.mjs';
 import { getThreadTelemetry, hasSqliteSupport } from './telemetry.mjs';
 
-const DAEMON_VERSION = '0.2.0';
+const DAEMON_VERSION = '0.3.0';
 const POLL_INTERVAL_MS = 2500;
 const AUTH_TOKEN = crypto.randomBytes(24).toString('hex');
 
@@ -61,14 +62,17 @@ export function buildInjectionBundle(apiBase, token) {
   const cfg = loadConfig();
   const css = fs.readFileSync(path.join(CORE_DIR, 'theme.css'), 'utf8');
   const quotaLogicRaw = fs.readFileSync(path.join(CORE_DIR, 'quota-logic.mjs'), 'utf8');
+  const analyticsLogicRaw = fs.readFileSync(path.join(CORE_DIR, 'analytics-logic.mjs'), 'utf8');
   const runtimeRaw = fs.readFileSync(path.join(CORE_DIR, 'runtime.js'), 'utf8');
 
   const quotaLogicBrowser = stripExportsForBrowser(quotaLogicRaw);
+  const analyticsLogicBrowser = stripExportsForBrowser(analyticsLogicRaw);
   const hash = crypto
     .createHash('sha256')
     .update(DAEMON_VERSION)
     .update(css)
     .update(quotaLogicBrowser)
+    .update(analyticsLogicBrowser)
     .update(runtimeRaw)
     .update(JSON.stringify(cfg))
     .update(apiBase)
@@ -113,6 +117,34 @@ ${quotaLogicBrowser}
         normalizeProvidersQuota,
         selectPrimaryAccount,
         extractAccountDisplayBuckets
+      };
+    })();
+    const __T3LUI_ANALYTICS_LOGIC__ = (() => {
+${analyticsLogicBrowser}
+      return {
+        SCENARIO_ORDER,
+        PROVIDER_ORDER,
+        createEmptyTotals,
+        addTotals,
+        createDefaultAnalyticsState,
+        formatCompactToken,
+        formatCurrency,
+        getTotalTokens,
+        getBillableTokens,
+        getMetricValue,
+        formatMetricValue,
+        calcCacheRate,
+        toLocalDateStr,
+        parseLocalDateMs,
+        calcDateRangeBounds,
+        isDateInRange,
+        matchesFact,
+        buildHeatmapGrid,
+        computeQuotaBurnForecasts,
+        filterAndSortSessions,
+        computeAnalyticsViewModel,
+        exportAnalyticsToJson,
+        exportAnalyticsToCsv
       };
     })();
 ${runtimeRaw}
@@ -273,6 +305,17 @@ function startHttpServer() {
         return;
       }
 
+      if (pathname === '/api/analytics' && req.method === 'GET') {
+        try {
+          const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+          const payload = getTokenAnalyticsSnapshot({ force });
+          sendJson(res, 200, payload, origin);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: String(err?.message || err) }, origin);
+        }
+        return;
+      }
+
       if (pathname === '/api/verify-injection' && req.method === 'GET') {
         const results = [];
         for (const [id, client] of activeClients.entries()) {
@@ -283,6 +326,11 @@ function startHttpServer() {
               hasStyle: Boolean(document.getElementById('t3lui-style')),
               hasQuotaCard: Boolean(document.getElementById('t3lui-sidebar-quota')),
               hasTelemetryPill: Boolean(document.getElementById('t3lui-telemetry-pill')),
+              hasAnalyticsNav: Boolean(document.getElementById('t3lui-token-nav-btn')),
+              analyticsPanelActive: Boolean(
+                document.getElementById('t3lui-token-analytics-panel') &&
+                !document.getElementById('t3lui-token-analytics-panel').hidden
+              ),
               quotaAccounts: window.__t3LocalUiDebug ? window.__t3LocalUiDebug().quotaAccountCount : 0,
               title: document.title,
               url: location.href

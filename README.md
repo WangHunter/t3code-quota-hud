@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-0.2.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
+[![Version](https://img.shields.io/badge/version-0.3.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
@@ -39,7 +39,14 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
   - **Antigravity**: Reads T3 Code's `antigravity-acp/conversations/<id>.db` (SQLite + Protobuf `gen_metadata`).
   - **Codex & Claude**: Reads local rollout/project JSONL logs + T3 Code `statev2.sqlite` (`contextUsage`), supplemented by a live frontend stream timer.
 
-### 3. Non-Invasive & Self-Healing Architecture
+### 3. Standalone Token Analytics Panel (`Local Extensions → Token Analytics`)
+- **Dedicated Settings Entry & One-Click Jump**: Mounts a native-styled **Local Extensions → Token Analytics** item in T3 Code's Settings sidebar without disturbing native routes, plus a direct shortcut button inside the quota popover.
+- **Cross-Provider Incremental Aggregation (`core/analytics.mjs`)**: Combines T3 Code's `usage-scan-cache-v*.json` (Codex / Claude / Grok / Pi), Antigravity `conversations/*.db`, `statev2.sqlite` thread/project titles, and `usage-model-rates.json` into a fast disk-cached index (`~/.t3/local-ui/.cache/token-analytics-index.json`).
+- **6 Core KPIs + USD / CNY Toggle**: API-equivalent value (with one-click `$ USD` / `¥ CNY` switch persisted to config), total tokens & breakdown, Prompt Cache hit rate & **cumulative cache savings ($/¥)**, session/subagent counts, average throughput/TTFT/thinking share, and **live subscription quota & burn-rate depletion forecast**.
+- **Interactive Visualizations & Full Cross-Filtering**: GitHub-style contribution heatmap, 14-day stacked bars, and 24-hour coding activity distribution; click any date, model, quota pool, work scenario (`Tools`, `Subagent`, `Chat`, `Planning`, `Memory`, `Internal`), or workspace project to filter the entire dashboard instantaneously.
+- **Session & Project Explorer + Export**: Searchable, sortable table with expandable parent/subagent trajectories, `<80%` low-cache warnings, and one-click **JSON / CSV** download.
+
+### 4. Non-Invasive & Self-Healing Architecture
 - **Zero Package Modification**: Never patches `app.asar`, `server.asar`, or executables.
 - **Zero External npm Dependencies**: Pure Node.js 22+ built-ins (`node:sqlite`, native `WebSocket`, `node:http`).
 - **Update-Resilient Windows Daemon**:
@@ -116,6 +123,7 @@ User preferences are stored at `~/.t3/local-ui/user/config.json` (preserved acro
     "quotaBar": true,
     "headerPoolPill": true,
     "telemetryPill": true,
+    "tokenAnalytics": true,
     "shortcutAutoHeal": true,
     "cdpAutoRelaunch": true
   },
@@ -132,6 +140,12 @@ User preferences are stored at `~/.t3/local-ui/user/config.json` (preserved acro
     "pollIntervalMs": 2000,
     "showContextRing": true,
     "showInDraft": false
+  },
+  "analytics": {
+    "currency": "USD",
+    "usdToCnyRate": 7.25,
+    "defaultRangeDays": 30,
+    "defaultMetric": "cost"
   }
 }
 ```

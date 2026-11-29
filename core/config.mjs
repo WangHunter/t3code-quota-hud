@@ -9,12 +9,13 @@ export const DEFAULT_CONFIG = Object.freeze({
     quotaBar: true,
     headerPoolPill: true,
     telemetryPill: true,
+    tokenAnalytics: true,
     shortcutAutoHeal: true,
     cdpAutoRelaunch: true
   },
   quota: {
     style: 'bar', // 'bar' | 'ring' | 'compact'
-    clickAction: 'popover', // 'popover' | 'refresh' | 'usage'
+    clickAction: 'popover', // 'popover' | 'refresh' | 'usage' | 'analytics'
     show5hReset: false,
     autoFollowProvider: true,
     pinnedProviderId: null,
@@ -26,6 +27,12 @@ export const DEFAULT_CONFIG = Object.freeze({
     pollIntervalMs: 2000,
     showContextRing: true,
     showInDraft: false
+  },
+  analytics: {
+    currency: 'USD', // 'USD' | 'CNY'
+    usdToCnyRate: 7.25,
+    defaultRangeDays: 30, // 1 | 7 | 30 | 90 | 365
+    defaultMetric: 'cost' // 'cost' | 'total' | 'weighted' | 'billable' | 'calls'
   }
 });
 
@@ -40,7 +47,26 @@ export function normalizeClickAction(val) {
   const s = String(val || '').trim().toLowerCase();
   if (s === 'refresh' || s === '刷新') return 'refresh';
   if (s === 'usage' || s === 'settings' || s === '用量') return 'usage';
+  if (s === 'analytics' || s === 'stats' || s === '统计' || s === 'token统计') return 'analytics';
   return 'popover';
+}
+
+export function normalizeCurrency(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'CNY' || s === 'RMB' || s === '¥' || s === '人民币') return 'CNY';
+  return 'USD';
+}
+
+export function normalizeAnalyticsMetric(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'total' || s === 'weighted' || s === 'billable' || s === 'calls' || s === 'cost') return s;
+  return 'cost';
+}
+
+export function normalizeAnalyticsRangeDays(val) {
+  const n = Number(val);
+  if (n === 1 || n === 7 || n === 30 || n === 90 || n === 365) return n;
+  return 30;
 }
 
 export function normalizeLanguage(val) {
@@ -63,10 +89,12 @@ export function mergeConfig(raw) {
   const modules = src.modules && typeof src.modules === 'object' ? src.modules : {};
   const quota = src.quota && typeof src.quota === 'object' ? src.quota : {};
   const telemetry = src.telemetry && typeof src.telemetry === 'object' ? src.telemetry : {};
+  const analytics = src.analytics && typeof src.analytics === 'object' ? src.analytics : {};
 
   const pollMs = Number(telemetry.pollIntervalMs);
   const warnPct = Number(quota.warnThresholdPct);
   const critPct = Number(quota.critThresholdPct);
+  const cnyRate = Number(analytics.usdToCnyRate);
 
   return {
     enabled: src.enabled !== false,
@@ -75,6 +103,7 @@ export function mergeConfig(raw) {
       quotaBar: modules.quotaBar !== false,
       headerPoolPill: modules.headerPoolPill !== false,
       telemetryPill: modules.telemetryPill !== false,
+      tokenAnalytics: modules.tokenAnalytics !== false,
       shortcutAutoHeal: modules.shortcutAutoHeal !== false,
       cdpAutoRelaunch: modules.cdpAutoRelaunch !== false
     },
@@ -95,6 +124,12 @@ export function mergeConfig(raw) {
       pollIntervalMs: Number.isFinite(pollMs) ? Math.max(800, Math.min(15000, pollMs)) : 2000,
       showContextRing: telemetry.showContextRing !== false,
       showInDraft: Boolean(telemetry.showInDraft ?? false)
+    },
+    analytics: {
+      currency: normalizeCurrency(analytics.currency ?? DEFAULT_CONFIG.analytics.currency),
+      usdToCnyRate: Number.isFinite(cnyRate) && cnyRate >= 1 && cnyRate <= 20 ? Number(cnyRate.toFixed(4)) : 7.25,
+      defaultRangeDays: normalizeAnalyticsRangeDays(analytics.defaultRangeDays ?? DEFAULT_CONFIG.analytics.defaultRangeDays),
+      defaultMetric: normalizeAnalyticsMetric(analytics.defaultMetric ?? DEFAULT_CONFIG.analytics.defaultMetric)
     }
   };
 }
@@ -129,6 +164,10 @@ export function saveConfig(patch, customPath) {
     telemetry: {
       ...current.telemetry,
       ...(patch?.telemetry && typeof patch.telemetry === 'object' ? patch.telemetry : {})
+    },
+    analytics: {
+      ...current.analytics,
+      ...(patch?.analytics && typeof patch.analytics === 'object' ? patch.analytics : {})
     }
   });
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });

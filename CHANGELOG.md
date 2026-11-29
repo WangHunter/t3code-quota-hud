@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- **Standalone Settings Section `Local Extensions → Token Analytics` (`本地扩展 → Token 统计`)**:
+  - Mounts inside T3 Code's Settings navigation sidebar cleanly with zero React reconciliation conflict, plus a one-click `Token Stats` button inside the quota popover.
+  - **Cross-Provider Incremental Read-Only Indexer (`core/analytics.mjs`, `/api/analytics`)**: Aggregates Antigravity `conversations/*.db`, T3 `usage-scan-cache-v*.json` (Codex, Claude Code, Grok, Pi), `statev2.sqlite` thread/project titles, and `usage-model-rates.json` pricing with incremental disk & memory caching.
+  - **Shared Analytics View Model (`core/analytics-logic.mjs`)**: Supports `$ USD` / `¥ CNY` instant currency switching (persisted to `config.analytics.currency`), 5 metrics (`cost`, `total`, `weighted`, `billable`, `calls`), 5 date ranges, 6 core KPI cards (including cumulative Prompt Cache cost savings and live subscription quota burn-rate depletion forecasting), Monday–Sunday aligned contribution heatmap, 14-day stacked trend bars, 24-hour coding activity bars, model/pool and 6-scenario attribution, full dashboard cross-filtering, searchable/sortable session table with parent/subagent expansion, low-cache `<80%` filter, and JSON/CSV export.
+- **Configuration & Unit Tests**: Added `modules.tokenAnalytics` and `analytics.*` preferences to `core/config.mjs` and `user/config.json`, plus comprehensive tests in `tests/analytics.test.mjs`.
+
 ## [0.2.0] - 2026-11-26
 
 ### Added

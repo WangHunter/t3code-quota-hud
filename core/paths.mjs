@@ -54,8 +54,16 @@ export function getPluginLogPath() {
   return path.join(getPluginHomeDir(), 'daemon.log');
 }
 
+export function getPluginAnalyticsCachePath() {
+  return path.join(getPluginHomeDir(), '.cache', 'token-analytics-index.json');
+}
+
 export function getT3StateDbPath() {
   return path.join(getT3UserDataDir(), 'statev2.sqlite');
+}
+
+export function getT3ModelRatesPath() {
+  return path.join(getT3UserDataDir(), 'usage-model-rates.json');
 }
 
 export function getT3UsageScanCachePath() {

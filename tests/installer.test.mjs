@@ -22,7 +22,8 @@ test('config merge, save, and reload round-trip', () => {
     const saved = saveConfig(
       {
         language: 'en',
-        quota: { style: 'ring', show5hReset: true, autoFollowProvider: false, pinnedProviderId: 'antigravity' }
+        quota: { style: 'ring', show5hReset: true, autoFollowProvider: false, pinnedProviderId: 'antigravity', clickAction: 'analytics' },
+        analytics: { currency: 'cny', usdToCnyRate: 7.15, defaultRangeDays: 7, defaultMetric: 'weighted' }
       },
       cfgPath
     );
@@ -30,13 +31,26 @@ test('config merge, save, and reload round-trip', () => {
     assert.equal(saved.quota.style, 'ring');
     assert.equal(saved.quota.show5hReset, true);
     assert.equal(saved.quota.pinnedProviderId, 'antigravity');
+    assert.equal(saved.quota.clickAction, 'analytics');
+    assert.equal(saved.analytics.currency, 'CNY');
+    assert.equal(saved.analytics.usdToCnyRate, 7.15);
+    assert.equal(saved.analytics.defaultRangeDays, 7);
+    assert.equal(saved.analytics.defaultMetric, 'weighted');
 
     const reloaded = loadConfig(cfgPath);
     assert.deepEqual(reloaded, saved);
 
-    const clamped = mergeConfig({ telemetry: { pollIntervalMs: 50 }, quota: { warnThresholdPct: 999 } });
+    const clamped = mergeConfig({
+      telemetry: { pollIntervalMs: 50 },
+      quota: { warnThresholdPct: 999 },
+      analytics: { currency: 'eur', usdToCnyRate: 999, defaultRangeDays: 123, defaultMetric: 'invalid' }
+    });
     assert.equal(clamped.telemetry.pollIntervalMs, 800);
     assert.equal(clamped.quota.warnThresholdPct, 80);
+    assert.equal(clamped.analytics.currency, 'USD');
+    assert.equal(clamped.analytics.usdToCnyRate, 7.25);
+    assert.equal(clamped.analytics.defaultRangeDays, 30);
+    assert.equal(clamped.analytics.defaultMetric, 'cost');
     const profile = { instanceId: 'antigravity', fingerprint: 'test-fingerprint', plan: 'Pro', maskedEmail: 'te***@example.com' };
     assert.deepEqual(mergeConfig({ quota: { antigravityProfile: profile } }).quota.antigravityProfile, profile);
     assert.equal(mergeConfig({
@@ -57,10 +71,13 @@ test('Windows shortcut CDP argument add/remove is idempotent and lossless', () =
 
 test('buildInjectionBundle emits syntactically valid browser JS', () => {
   const bundle = buildInjectionBundle('http://127.0.0.1:45678', 'test-token-123');
-  assert.ok(bundle.version.startsWith('0.2.0-'));
+  assert.ok(bundle.version.startsWith('0.3.0-'));
   assert.ok(bundle.script.includes('__T3LUI_BOOT__'));
   assert.ok(bundle.script.includes('__T3LUI_QUOTA_LOGIC__'));
+  assert.ok(bundle.script.includes('__T3LUI_ANALYTICS_LOGIC__'));
   assert.ok(bundle.script.includes('#t3lui-sidebar-quota'));
+  assert.ok(bundle.script.includes('t3lui-token-nav-btn'));
+  assert.ok(bundle.script.includes('t3lui-token-analytics-panel'));
   assert.ok(bundle.script.includes('__t3LocalUiTeardown'));
   // Parse syntax via Function constructor (does not execute)
   assert.doesNotThrow(() => new Function(bundle.script));

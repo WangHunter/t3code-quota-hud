@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![Version](https://img.shields.io/badge/version-0.2.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
+[![Version](https://img.shields.io/badge/version-0.3.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
@@ -39,7 +39,14 @@
   - **Antigravity**：只读解析 `antigravity-acp/conversations/<id>.db`（SQLite + Protobuf `gen_metadata`）。
   - **Codex / Claude**：只读解析本地会话 JSONL 与 T3 `statev2.sqlite` 的 `contextUsage`，并结合前端流式计时补全实时指标。
 
-### 3. 无侵入架构与升级自愈
+### 3. 独立全景「本地扩展 → Token 统计」看板
+- **独立导航挂载与一键直达**：在 T3 Code 设置页左侧导航自动注入与原生样式融为一体的 **「本地扩展 → Token 统计」** 分组，并在配额弹窗底部提供直达按钮。
+- **全引擎只读增量聚合（`core/analytics.mjs`）**：自动融合 T3 原生 `usage-scan-cache-v*.json`（Codex / Claude / Grok / Pi）、Antigravity `conversations/*.db`、`statev2.sqlite` 会话标题与工程目录，以及本机 `usage-model-rates.json` 定价库，带磁盘增量缓存与秒级内存热响应。
+- **6 张核心 KPI + USD/CNY 一键切换**：API 等效费用（右上角一键切换 `$ USD / ¥ CNY` 并持久化）、Token 四分项结构、Prompt Cache 命中率与**累计缓存省钱金额**、会话与子 Agent 规模、平均推理速度/TTFT/思考链占比，以及**实时订阅额度与燃尽耗尽预测**。
+- **多维可视化与全页交叉联动**：提供 GitHub 风格日历贡献热力图、每日三色堆叠趋势柱图与 24 小时活跃时段分布；点击任意日期、具体模型、配额池、6 大工作场景或工作区项目，全页即时联动筛选。
+- **会话与项目浏览器 + 数据导出**：支持关键词搜索、9 种多维排序、`<80%` 低缓存预警筛选、父会话展开子 Agent 轨迹，以及一键导出 **JSON / CSV**（含 UTF-8 BOM）。
+
+### 4. 无侵入架构与升级自愈
 - **零修改安装包**：不触碰 `app.asar` / `server.asar` 与可执行文件签名。
 - **零外部 npm 依赖**：纯 Node.js 22+ 原生模块（`node:sqlite`、原生 `WebSocket`、`node:http`）。
 - **抗更新守护进程（Windows）**：
@@ -116,6 +123,7 @@ node install.mjs uninstall --purge  # 卸载并一并清除 ~/.t3/local-ui/user/
     "quotaBar": true,
     "headerPoolPill": true,
     "telemetryPill": true,
+    "tokenAnalytics": true,
     "shortcutAutoHeal": true,
     "cdpAutoRelaunch": true
   },
@@ -132,6 +140,12 @@ node install.mjs uninstall --purge  # 卸载并一并清除 ~/.t3/local-ui/user/
     "pollIntervalMs": 2000,
     "showContextRing": true,
     "showInDraft": false
+  },
+  "analytics": {
+    "currency": "USD",
+    "usdToCnyRate": 7.25,
+    "defaultRangeDays": 30,
+    "defaultMetric": "cost"
   }
 }
 ```

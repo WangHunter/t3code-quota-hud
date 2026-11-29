@@ -81,6 +81,44 @@ export function decodeUtf8(buf) {
   return textDecoder.decode(buf);
 }
 
+export function getProtoField(fields, fieldNum) {
+  if (!Array.isArray(fields)) return null;
+  for (let i = fields.length - 1; i >= 0; i--) {
+    if (fields[i]?.f === fieldNum) return fields[i];
+  }
+  return null;
+}
+
+export function getProtoAllFields(fields, fieldNum) {
+  if (!Array.isArray(fields)) return [];
+  return fields.filter((fld) => fld?.f === fieldNum);
+}
+
+export function protoFieldToStr(field) {
+  if (!field || !(field.buf instanceof Uint8Array)) return '';
+  return textDecoder.decode(field.buf);
+}
+
+export function parsePackedVarints(buf) {
+  const out = [];
+  if (!(buf instanceof Uint8Array) || buf.length === 0) return out;
+  let i = 0;
+  const n = buf.length;
+  while (i < n) {
+    let val = 0;
+    let mult = 1;
+    while (i < n) {
+      const b = buf[i++];
+      val += (b & 0x7f) * mult;
+      if (!(b & 0x80)) break;
+      mult *= 128;
+      if (mult > 2 ** 64) return out;
+    }
+    out.push(val);
+  }
+  return out;
+}
+
 export function parseGenMetadataRow(row) {
   const top = parseProtoMap(row?.data);
   const chatRaw = top.get(1);

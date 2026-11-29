@@ -9,6 +9,7 @@
 
   const BOOT = __T3LUI_BOOT__;
   const Q = __T3LUI_QUOTA_LOGIC__;
+  const A = typeof __T3LUI_ANALYTICS_LOGIC__ !== 'undefined' ? __T3LUI_ANALYTICS_LOGIC__ : null;
   let config = JSON.parse(JSON.stringify(BOOT.config || {}));
 
   const STYLE_ID = 't3lui-style';
@@ -19,6 +20,10 @@
   const TELEMETRY_WRAP_ID = 't3lui-telemetry-wrap';
   const TELEMETRY_PILL_ID = 't3lui-telemetry-pill';
   const TELEMETRY_POP_ID = 't3lui-telemetry-popover';
+  const TA_NAV_SECTION_ID = 't3lui-token-nav-section';
+  const TA_NAV_BTN_ID = 't3lui-token-nav-btn';
+  const TA_PANEL_ID = 't3lui-token-analytics-panel';
+  const TA_TOOLTIP_ID = 't3lui-ta-tooltip';
 
   const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
   const COMPACT_SIDEBAR_PX = 110;
@@ -39,6 +44,14 @@
     quotaRefresh: 'idle',
     telemetry: null,
     isSidebarCompact: false,
+    analyticsPayload: null,
+    analyticsFetchedAt: 0,
+    analyticsLoading: false,
+    analyticsError: '',
+    analyticsActive: false,
+    pendingOpenAnalytics: 0,
+    pendingRestoreScrollTop: 0,
+    taUi: A ? A.createDefaultAnalyticsState(config) : null,
     // Frontend live stream observer (fills TTFT / streaming tok/s for Codex/Claude too)
     streamTracker: {
       active: false,
@@ -49,6 +62,24 @@
       lastResult: null // { threadId, ttftSec, streamSec, totalSec, streamingTps, e2eTps }
     }
   };
+
+  if (window.__t3LocalUiResumeAnalytics && window.__t3LocalUiResumeAnalytics.active) {
+    const resume = window.__t3LocalUiResumeAnalytics;
+    delete window.__t3LocalUiResumeAnalytics;
+    state.analyticsPayload = resume.payload || null;
+    state.analyticsFetchedAt = Number(resume.fetchedAt || 0);
+    state.pendingOpenAnalytics = Date.now() + 3000;
+    state.pendingRestoreScrollTop = Number(resume.scrollTop || 0);
+    if (resume.taUi && A) {
+      state.taUi = {
+        ...A.createDefaultAnalyticsState(config),
+        ...resume.taUi,
+        currency: config.analytics?.currency || resume.taUi.currency || 'USD',
+        usdToCnyRate: Number(config.analytics?.usdToCnyRate || resume.taUi.usdToCnyRate || 7.25) || 7.25,
+        _currencyInit: true
+      };
+    }
+  }
 
   const I18N = {
     'zh-CN': {
@@ -81,7 +112,10 @@
       refreshFailed: '刷新失败，请到用量页重试',
       streamEstimateHint: '根据本地记录的输出和耗时估算',
       ttftEstimateHint: '根据本地记录的首段响应估算',
-      openUsage: '用量页',
+      openUsage: '原生用量',
+      openAnalytics: 'Token 统计',
+      localExtGroup: '本地扩展',
+      tokenNavTitle: 'Token 统计',
       noQuota: '等待读取订阅额度…',
       telemetryLabel: '对话统计',
       currentTurn: '当前轮次',
@@ -101,7 +135,107 @@
       sessionTotal: '会话总计',
       sessionMeta: (t, c) => `${t} 轮提问 / ${c} 次调用`,
       avgCache: '全轮次平均缓存',
-      ctxLabel: '上下文'
+      ctxLabel: '上下文',
+      ta: {
+        title: 'Token 消耗与效率洞察',
+        subtitle: '聚合本机 Antigravity · Codex · Claude · Grok/Pi 只读轨迹与 T3 模型定价库',
+        syncIdle: '待同步',
+        syncing: '聚合中…',
+        syncDone: (ms, cached, total) => `${total} 会话 · ${ms}ms${cached ? ' (缓存)' : ''}`,
+        metricCost: '费用',
+        metricTotal: '总量',
+        metricWeighted: '加权',
+        metricBillable: '净新',
+        metricCalls: '调用',
+        range1: '今日',
+        range7: '7天',
+        range30: '30天',
+        range90: '90天',
+        range365: '全部',
+        providerAll: '全部引擎',
+        refreshBtn: '刷新',
+        refreshTitle: '点击增量同步；按住 Shift 点击强制全量重算',
+        exportJson: '导出 JSON',
+        exportCsv: '导出 CSV',
+        filtersLbl: '联动筛选：',
+        filtersEmpty: '暂无筛选（点击热力图日期、模型、配额池、场景或项目即可全页联动过滤）',
+        clearFilters: '清除全部',
+        kpiCost: 'API 等效费用',
+        kpiTokens: 'Token 总消耗',
+        kpiCache: 'Prompt 缓存效率',
+        kpiSessions: '会话与调用规模',
+        kpiPerf: '推理效率与思考占比',
+        kpiForecast: '订阅额度与燃尽预测',
+        avgDaily: '日均',
+        activeDays: (d) => `${d} 个活跃日`,
+        cacheSaved: (v) => `累计节省 ${v}`,
+        lowCacheTip: '缓存命中偏低，建议复用前缀上下文',
+        unpriced: (n) => `${n} 次缺定价`,
+        dailyTitle: '按日与时段活跃记录',
+        dailyDesc: '悬停查看详情；点击日期格子或柱条可全页联动筛选',
+        modeHeatmap: '贡献网格',
+        modeBars: '每日趋势',
+        modeHourly: '24h 分布',
+        less: '少',
+        more: '多',
+        dowLabels: ['一', '二', '三', '四', '五', '六', '日'],
+        modelTitle: '按模型与配额池统计',
+        modelDesc: '点击行即可全页联动筛选该模型或配额池',
+        groupModel: '具体模型',
+        groupPool: '配额池',
+        scenTitle: '按工作场景统计',
+        scenDesc: '工具执行 / 子 Agent / 对话回复 / 规划编排 / 记忆压缩',
+        scenarios: {
+          tools: { label: '工具执行轮次', desc: '触发读写/终端/检索工具的编码推理' },
+          subagent: { label: '子 Agent 轨迹', desc: '派生子会话与独立委派任务消耗' },
+          chat: { label: '纯对话与回复', desc: '直接问答、解释与总结输出' },
+          planning: { label: '规划与编排', desc: 'Plan / Orchestrator 架构规划阶段' },
+          memory: { label: '记忆与压缩', desc: '上下文压缩与 MEMORY 读写回合' },
+          internal: { label: 'CLI / 内部重试', desc: '内部重试或无步关联记录' }
+        },
+        explorerTitle: '会话明细与项目汇总',
+        explorerDesc: '同名工程路径自动去重合并，支持父会话展开子 Agent',
+        modeSessions: '会话明细',
+        modeProjects: '项目汇总',
+        searchPh: '搜索会话标题、项目、模型或 ID…',
+        lowCacheOnly: '仅低缓存预警 (<80%)',
+        sorts: {
+          metric: '排序：按当前口径',
+          cost: '排序：API 等效费用',
+          total: '排序：总 Tokens',
+          weighted: '排序：加权等效',
+          inTok: '排序：净新输入',
+          outTok: '排序：输出 Tokens',
+          calls: '排序：调用次数',
+          lowCache: '排序：低缓存优先',
+          recent: '排序：最近活跃'
+        },
+        colSession: '会话 / 项目',
+        colModel: '模型与场景',
+        colCalls: '调用',
+        colConsume: '费用与 Token 构成',
+        colPerf: '速率 / TTFT',
+        colCache: '缓存率',
+        colRecent: '最近活跃',
+        subagentBadge: '子 Agent',
+        expandChildren: (n) => `${n} 子轨迹`,
+        loadMore: (rem) => `显示更多（剩余 ${rem} 条）`,
+        noData: '当前筛选条件下暂无本地统计数据',
+        loadingMsg: '正在扫描并聚合本机日志与数据库…',
+        forecastNone: '等待订阅配额读数…',
+        forecastOk: '节奏稳健',
+        forecastWarn: (h) => `约 ${h}h 后触顶`,
+        forecastCrit: (h) => `预警：约 ${h}h 耗尽`,
+        newIn: '新输入',
+        cacheHit: '缓存读',
+        cacheWrite: '缓存写',
+        thinkLbl: '思考',
+        outLbl: '输出',
+        callsUnit: '次',
+        sessionsUnit: '会话',
+        subUnit: '子轨迹',
+        projUnit: '项目'
+      }
     },
     en: {
       weekly: 'Weekly',
@@ -133,7 +267,10 @@
       refreshFailed: 'Refresh failed. Retry in Usage.',
       streamEstimateHint: 'Estimated from locally recorded output and timing',
       ttftEstimateHint: 'Estimated from the first locally recorded response',
-      openUsage: 'Usage',
+      openUsage: 'Native Usage',
+      openAnalytics: 'Token Stats',
+      localExtGroup: 'Local Extensions',
+      tokenNavTitle: 'Token Analytics',
       noQuota: 'Waiting for quota data…',
       telemetryLabel: 'Thread statistics',
       currentTurn: 'Current Turn',
@@ -153,7 +290,107 @@
       sessionTotal: 'Session Total',
       sessionMeta: (t, c) => `${t} turns / ${c} calls`,
       avgCache: 'Avg Cache',
-      ctxLabel: 'Context'
+      ctxLabel: 'Context',
+      ta: {
+        title: 'Token Usage & Efficiency Analytics',
+        subtitle: 'Read-only aggregation across Antigravity, Codex, Claude, Grok/Pi & T3 model rates',
+        syncIdle: 'Not synced',
+        syncing: 'Scanning…',
+        syncDone: (ms, cached, total) => `${total} sessions · ${ms}ms${cached ? ' (cached)' : ''}`,
+        metricCost: 'Cost',
+        metricTotal: 'Total',
+        metricWeighted: 'Weighted',
+        metricBillable: 'Net New',
+        metricCalls: 'Calls',
+        range1: 'Today',
+        range7: '7d',
+        range30: '30d',
+        range90: '90d',
+        range365: 'All',
+        providerAll: 'All Providers',
+        refreshBtn: 'Refresh',
+        refreshTitle: 'Click for incremental sync; Shift+Click to rebuild full index',
+        exportJson: 'JSON',
+        exportCsv: 'CSV',
+        filtersLbl: 'Active filters:',
+        filtersEmpty: 'None (click a date cell, model, pool, scenario, or project to cross-filter)',
+        clearFilters: 'Clear all',
+        kpiCost: 'API-Equivalent Value',
+        kpiTokens: 'Total Token Volume',
+        kpiCache: 'Prompt Cache Efficiency',
+        kpiSessions: 'Sessions & Call Volume',
+        kpiPerf: 'Throughput & Reasoning',
+        kpiForecast: 'Quotas & Burn Forecast',
+        avgDaily: 'Avg/day',
+        activeDays: (d) => `${d} active days`,
+        cacheSaved: (v) => `Saved ${v}`,
+        lowCacheTip: 'Cache hit rate below 80%; check prefix stability',
+        unpriced: (n) => `${n} unpriced`,
+        dailyTitle: 'Activity Over Time',
+        dailyDesc: 'Hover for daily details; click any day cell or bar to cross-filter',
+        modeHeatmap: 'Heatmap',
+        modeBars: 'Daily Bars',
+        modeHourly: '24h Distribution',
+        less: 'Less',
+        more: 'More',
+        dowLabels: ['M', 'T', 'W', 'T', 'F', 'S', 'S'],
+        modelTitle: 'By Model & Quota Pool',
+        modelDesc: 'Click any row to filter dashboard by model or pool',
+        groupModel: 'Models',
+        groupPool: 'Pools',
+        scenTitle: 'By Work Scenario',
+        scenDesc: 'Tools / Subagent / Chat / Planning / Memory & Compaction',
+        scenarios: {
+          tools: { label: 'Tool Executions', desc: 'Inference steps driving file, terminal & search tools' },
+          subagent: { label: 'Subagent Traces', desc: 'Delegated subagent conversations' },
+          chat: { label: 'Direct Chat & Reply', desc: 'Conversational Q&A and summaries' },
+          planning: { label: 'Planning & Orchestration', desc: 'Plan mode and orchestrator reasoning' },
+          memory: { label: 'Memory & Compaction', desc: 'Context compaction & MEMORY updates' },
+          internal: { label: 'CLI / Retries & Internal', desc: 'Internal or unlinked turns' }
+        },
+        explorerTitle: 'Sessions & Projects Explorer',
+        explorerDesc: 'Case-merged workspaces with expandable parent/subagent rows',
+        modeSessions: 'Sessions',
+        modeProjects: 'Projects',
+        searchPh: 'Search session title, project, model, or ID…',
+        lowCacheOnly: 'Low cache warning (<80%)',
+        sorts: {
+          metric: 'Sort: Active Metric',
+          cost: 'Sort: API Cost',
+          total: 'Sort: Total Tokens',
+          weighted: 'Sort: Weighted',
+          inTok: 'Sort: Uncached Input',
+          outTok: 'Sort: Output Tokens',
+          calls: 'Sort: Calls',
+          lowCache: 'Sort: Lowest Cache First',
+          recent: 'Sort: Most Recent'
+        },
+        colSession: 'Session / Project',
+        colModel: 'Model & Scenario',
+        colCalls: 'Calls',
+        colConsume: 'Cost & Token Split',
+        colPerf: 'Speed / TTFT',
+        colCache: 'Cache %',
+        colRecent: 'Last Active',
+        subagentBadge: 'Subagent',
+        expandChildren: (n) => `${n} subtraces`,
+        loadMore: (rem) => `Load more (${rem} remaining)`,
+        noData: 'No local analytics records match current filters',
+        loadingMsg: 'Scanning and aggregating local logs & databases…',
+        forecastNone: 'Waiting for subscription quota snapshot…',
+        forecastOk: 'On track',
+        forecastWarn: (h) => `~${h}h to limit`,
+        forecastCrit: (h) => `Risk: ~${h}h left`,
+        newIn: 'Input',
+        cacheHit: 'Cache Hit',
+        cacheWrite: 'Cache Write',
+        thinkLbl: 'Thinking',
+        outLbl: 'Output',
+        callsUnit: 'calls',
+        sessionsUnit: 'sessions',
+        subUnit: 'subtraces',
+        projUnit: 'projects'
+      }
     }
   };
 
@@ -414,15 +651,34 @@
     return res.json();
   }
 
+  let resumeCleanupTimer = null;
+
   async function persistConfigPatch(patch) {
     config = {
       ...config,
       ...patch,
       modules: { ...(config.modules || {}), ...(patch.modules || {}) },
       quota: { ...(config.quota || {}), ...(patch.quota || {}) },
-      telemetry: { ...(config.telemetry || {}), ...(patch.telemetry || {}) }
+      telemetry: { ...(config.telemetry || {}), ...(patch.telemetry || {}) },
+      analytics: { ...(config.analytics || {}), ...(patch.analytics || {}) }
     };
     renderAll();
+
+    if (state.analyticsActive) {
+      window.__t3LocalUiResumeAnalytics = {
+        active: true,
+        taUi: state.taUi ? JSON.parse(JSON.stringify(state.taUi)) : null,
+        payload: state.analyticsPayload,
+        fetchedAt: state.analyticsFetchedAt,
+        scrollTop: document.getElementById(TA_PANEL_ID)?.scrollTop || 0
+      };
+      if (resumeCleanupTimer) clearTimeout(resumeCleanupTimer);
+      resumeCleanupTimer = setTimeout(() => {
+        delete window.__t3LocalUiResumeAnalytics;
+        resumeCleanupTimer = null;
+      }, 4000);
+    }
+
     try {
       const res = await daemonFetch('/api/config', {
         method: 'POST',
@@ -434,7 +690,11 @@
         renderAll();
       }
     } catch {
-      // keep optimistic local state
+      delete window.__t3LocalUiResumeAnalytics;
+      if (resumeCleanupTimer) {
+        clearTimeout(resumeCleanupTimer);
+        resumeCleanupTimer = null;
+      }
     }
   }
 
@@ -668,7 +928,7 @@
 
   function navigateToUsagePage() {
     // Recent versions open the native usage dialog from a sidebar button.
-    const trigger = document.querySelector(
+    const trigger = document.querySelector?.(
       '[data-sidebar="menu-button"][aria-label="用量"], [data-sidebar="menu-button"][aria-label="Usage"], ' +
       'a[href="/usage"], a[href$="#/usage"]'
     );
@@ -683,6 +943,43 @@
     try {
       window.history.pushState({}, '', '/usage');
       window.dispatchEvent(new PopStateEvent('popstate'));
+    } catch {
+      // ignore
+    }
+  }
+
+  function openTokenAnalyticsPage() {
+    if (!A || config.enabled === false || config.modules?.tokenAnalytics === false) {
+      navigateToUsagePage();
+      return;
+    }
+    if (findSettingsNav()) {
+      setAnalyticsActive(true);
+      return;
+    }
+    state.pendingOpenAnalytics = Date.now() + 5000;
+    const settingsBtn = document.querySelector?.(
+      '[data-sidebar="menu-button"][aria-label="设置"], [data-sidebar="menu-button"][aria-label="Settings"], ' +
+      'a[href="/settings"], a[href$="#/settings"], a[href="/settings/general"], a[href$="#/settings/general"], ' +
+      'button[aria-label="设置"], button[aria-label="Settings"]'
+    );
+    if (settingsBtn) {
+      settingsBtn.click();
+      setTimeout(() => syncSettingsAnalyticsMount(), 100);
+      setTimeout(() => syncSettingsAnalyticsMount(), 300);
+      return;
+    }
+    if (window.location.hash.startsWith('#/')) {
+      window.location.hash = '/settings/general';
+      setTimeout(() => syncSettingsAnalyticsMount(), 100);
+      setTimeout(() => syncSettingsAnalyticsMount(), 300);
+      return;
+    }
+    try {
+      window.history.pushState({}, '', '/settings/general');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      setTimeout(() => syncSettingsAnalyticsMount(), 100);
+      setTimeout(() => syncSettingsAnalyticsMount(), 300);
     } catch {
       // ignore
     }
@@ -914,6 +1211,7 @@
         <div class="t3lui-action-row">
           <span class="t3lui-refresh-status" role="status">${esc(refreshMessage)}</span>
           <button class="t3lui-btn" data-t3lui-act="refresh" ${refreshing ? 'disabled' : ''}>${esc(refreshing ? tr.refreshing : tr.refresh)}</button>
+          <button class="t3lui-btn" data-t3lui-act="analytics">${esc(tr.openAnalytics)}</button>
           <button class="t3lui-btn" data-t3lui-act="usage">${esc(tr.openUsage)}</button>
         </div>
       </div>
@@ -969,6 +1267,10 @@
       case 'refresh':
         void refreshProviderQuotas();
         break;
+      case 'analytics':
+        quotaPopover.closeNow();
+        openTokenAnalyticsPage();
+        break;
       case 'usage':
         quotaPopover.closeNow();
         navigateToUsagePage();
@@ -1006,7 +1308,9 @@
 
       btn.addEventListener('click', () => {
         const act = config.quota?.clickAction || 'popover';
-        if (act === 'usage') {
+        if (act === 'analytics') {
+          openTokenAnalyticsPage();
+        } else if (act === 'usage') {
           navigateToUsagePage();
         } else if (act === 'refresh') {
           void refreshProviderQuotas();
@@ -1433,6 +1737,1074 @@
   }
 
   // ==========================================================================
+  // 8.5 M3: Standalone Settings "Local Extensions -> Token Analytics" View
+  // ==========================================================================
+
+  let cachedTaVm = null;
+  let lastTaLang = '';
+
+  function ensureTaTooltip() {
+    let tip = document.getElementById(TA_TOOLTIP_ID);
+    if (!tip && document.body) {
+      tip = document.createElement('div');
+      tip.id = TA_TOOLTIP_ID;
+      tip.setAttribute('data-t3lui-owned', '1');
+      document.body.appendChild(tip);
+    }
+    return tip;
+  }
+
+  function hideTaTooltip() {
+    const tip = document.getElementById(TA_TOOLTIP_ID);
+    if (tip) tip.classList.remove('is-open');
+  }
+
+  function showTaTooltip(anchorEl, html) {
+    const tip = ensureTaTooltip();
+    if (!tip || !anchorEl) return;
+    tip.innerHTML = html;
+    tip.classList.add('is-open');
+    const r = anchorEl.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    let left = r.left + r.width / 2 - (tr.width || 200) / 2;
+    let top = r.top - (tr.height || 80) - 8;
+    if (top < 10) top = r.bottom + 8;
+    left = Math.max(10, Math.min(window.innerWidth - (tr.width || 200) - 10, left));
+    top = Math.max(10, Math.min(window.innerHeight - (tr.height || 80) - 10, top));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function findSettingsNav() {
+    if (typeof document.querySelectorAll !== 'function') return null;
+    const sections = document.querySelectorAll('nav [data-settings-section]');
+    if (!sections || sections.length === 0) return null;
+    return sections[0].closest('nav');
+  }
+
+  function findSettingsRightHost(nav) {
+    if (!nav?.parentElement) return null;
+    const siblings = Array.from(nav.parentElement.children || []);
+    const rightPane = siblings.find((el) => el !== nav && !el.contains(nav));
+    if (!rightPane) return null;
+    const bodyBox = Array.from(rightPane.children || []).find((el) => el.tagName !== 'HEADER');
+    return bodyBox || rightPane;
+  }
+
+  async function fetchTokenAnalyticsData(force = false) {
+    if (!A) return;
+    const ttlMs = 60_000;
+    if (!force && state.analyticsPayload && Date.now() - state.analyticsFetchedAt < ttlMs) {
+      renderAnalyticsDashboard();
+      return;
+    }
+    if (state.analyticsLoading) return;
+    state.analyticsLoading = true;
+    state.analyticsError = '';
+    updateAnalyticsHeaderStatus();
+    try {
+      const payload = await daemonFetch(`/api/analytics${force ? '?force=1' : ''}`);
+      if (payload?.ok) {
+        state.analyticsPayload = payload;
+        state.analyticsFetchedAt = Date.now();
+      } else {
+        state.analyticsError = payload?.error || 'Failed to load analytics';
+      }
+    } catch (err) {
+      state.analyticsError = String(err?.message || err);
+    } finally {
+      state.analyticsLoading = false;
+      renderAnalyticsDashboard();
+    }
+  }
+
+  function setAnalyticsActive(active) {
+    state.analyticsActive = Boolean(active);
+    const nav = findSettingsNav();
+    const navBtn = document.getElementById(TA_NAV_BTN_ID);
+    const panel = document.getElementById(TA_PANEL_ID);
+    if (nav) nav.classList.toggle('t3lui-ta-nav-active', state.analyticsActive);
+    if (navBtn) {
+      navBtn.setAttribute('data-active', state.analyticsActive ? 'true' : 'false');
+      if (state.analyticsActive) navBtn.setAttribute('aria-current', 'page');
+      else navBtn.removeAttribute('aria-current');
+    }
+    if (panel) {
+      panel.hidden = !state.analyticsActive;
+    }
+    if (!state.analyticsActive) {
+      hideTaTooltip();
+      return;
+    }
+    ensureAnalyticsPanelSkeleton();
+    void fetchTokenAnalyticsData(false);
+  }
+
+  function ensureTaStateSynced() {
+    if (!state.taUi && A) {
+      state.taUi = A.createDefaultAnalyticsState(config);
+    }
+    if (state.taUi) {
+      state.taUi.usdToCnyRate = Number(config.analytics?.usdToCnyRate || 7.25) || 7.25;
+      if (!state.taUi._currencyInit && config.analytics?.currency) {
+        state.taUi.currency = config.analytics.currency;
+        state.taUi._currencyInit = true;
+      }
+    }
+    return state.taUi;
+  }
+
+  function ensureAnalyticsPanelSkeleton() {
+    const nav = findSettingsNav();
+    const host = findSettingsRightHost(nav);
+    if (!host || !A) return null;
+    host.classList.add('t3lui-ta-host');
+
+    const langKey = isZh() ? 'zh-CN' : 'en';
+    let panel = document.getElementById(TA_PANEL_ID);
+    if (panel && panel.parentElement === host && lastTaLang === langKey && panel.dataset.ready === '1') {
+      panel.hidden = !state.analyticsActive;
+      return panel;
+    }
+
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = TA_PANEL_ID;
+      panel.setAttribute('data-t3lui-owned', '1');
+    }
+    if (panel.parentElement !== host) {
+      host.appendChild(panel);
+    }
+
+    lastTaLang = langKey;
+    panel.dataset.ready = '1';
+    panel.hidden = !state.analyticsActive;
+    const ta = t().ta;
+    const ui = ensureTaStateSynced();
+
+    panel.innerHTML = `
+      <div class="t3lui-ta-wrap">
+        <div class="t3lui-ta-hdr">
+          <div>
+            <div class="t3lui-ta-title-row">
+              <h1 class="t3lui-ta-h1">${esc(ta.title)}</h1>
+              <span id="t3lui-ta-header-badge" class="t3lui-ta-pill-meta">${esc(ta.syncIdle)}</span>
+            </div>
+            <p class="t3lui-ta-sub">${esc(ta.subtitle)}</p>
+          </div>
+          <div class="t3lui-ta-controls">
+            <div class="t3lui-ta-seg" id="t3lui-ta-currency-sw">
+              <button type="button" class="t3lui-ta-seg-btn ${ui.currency === 'USD' ? 'is-active' : ''}" data-cur="USD">$ USD</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.currency === 'CNY' ? 'is-active' : ''}" data-cur="CNY">¥ CNY</button>
+            </div>
+            <div class="t3lui-ta-seg" id="t3lui-ta-metric-sw">
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'cost' ? 'is-active' : ''}" data-m="cost">${esc(ta.metricCost)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'total' ? 'is-active' : ''}" data-m="total">${esc(ta.metricTotal)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'weighted' ? 'is-active' : ''}" data-m="weighted">${esc(ta.metricWeighted)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'billable' ? 'is-active' : ''}" data-m="billable">${esc(ta.metricBillable)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'calls' ? 'is-active' : ''}" data-m="calls">${esc(ta.metricCalls)}</button>
+            </div>
+            <div class="t3lui-ta-seg" id="t3lui-ta-range-sw">
+              <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 1 ? 'is-active' : ''}" data-r="1">${esc(ta.range1)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 7 ? 'is-active' : ''}" data-r="7">${esc(ta.range7)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 30 ? 'is-active' : ''}" data-r="30">${esc(ta.range30)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 90 ? 'is-active' : ''}" data-r="90">${esc(ta.range90)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 365 ? 'is-active' : ''}" data-r="365">${esc(ta.range365)}</button>
+            </div>
+            <select id="t3lui-ta-provider-sel" class="t3lui-ta-select">
+              <option value="all">${esc(ta.providerAll)}</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+            </select>
+            <button type="button" id="t3lui-ta-refresh-btn" class="t3lui-ta-action-btn" title="${esc(ta.refreshTitle)}">${esc(ta.refreshBtn)}</button>
+            <button type="button" id="t3lui-ta-exp-json" class="t3lui-ta-action-btn">${esc(ta.exportJson)}</button>
+            <button type="button" id="t3lui-ta-exp-csv" class="t3lui-ta-action-btn">${esc(ta.exportCsv)}</button>
+          </div>
+        </div>
+
+        <div class="t3lui-ta-filters-bar">
+          <span class="t3lui-ta-filters-lbl">${esc(ta.filtersLbl)}</span>
+          <div id="t3lui-ta-filter-pills" class="t3lui-ta-filter-pills"></div>
+          <button type="button" id="t3lui-ta-clear-filters" class="t3lui-ta-clear-btn" disabled>${esc(ta.clearFilters)}</button>
+        </div>
+
+        <div id="t3lui-ta-kpis" class="t3lui-ta-kpis"></div>
+
+        <section class="t3lui-ta-card">
+          <div class="t3lui-ta-card-head">
+            <div>
+              <h2 class="t3lui-ta-card-h2">${esc(ta.dailyTitle)}</h2>
+              <p class="t3lui-ta-card-desc">${esc(ta.dailyDesc)}</p>
+            </div>
+            <div class="t3lui-ta-controls">
+              <div class="t3lui-ta-seg" id="t3lui-ta-daily-sw">
+                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'heatmap' ? 'is-active' : ''}" data-dm="heatmap">${esc(ta.modeHeatmap)}</button>
+                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'bars' ? 'is-active' : ''}" data-dm="bars">${esc(ta.modeBars)}</button>
+                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'hourly' ? 'is-active' : ''}" data-dm="hourly">${esc(ta.modeHourly)}</button>
+              </div>
+              <div id="t3lui-ta-hm-legend" class="t3lui-ta-hm-legend">
+                <span>${esc(ta.less)}</span>
+                <span class="t3lui-ta-hm-sw" data-lvl="0"></span>
+                <span class="t3lui-ta-hm-sw" data-lvl="1"></span>
+                <span class="t3lui-ta-hm-sw" data-lvl="2"></span>
+                <span class="t3lui-ta-hm-sw" data-lvl="3"></span>
+                <span class="t3lui-ta-hm-sw" data-lvl="4"></span>
+                <span>${esc(ta.more)}</span>
+              </div>
+            </div>
+          </div>
+          <div id="t3lui-ta-daily-stage"></div>
+        </section>
+
+        <section class="t3lui-ta-split">
+          <div class="t3lui-ta-card">
+            <div class="t3lui-ta-card-head">
+              <div>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.modelTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.modelDesc)}</p>
+              </div>
+              <div class="t3lui-ta-seg" id="t3lui-ta-model-sw">
+                <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'model' ? 'is-active' : ''}" data-mg="model">${esc(ta.groupModel)}</button>
+                <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'pool' ? 'is-active' : ''}" data-mg="pool">${esc(ta.groupPool)}</button>
+              </div>
+            </div>
+            <div id="t3lui-ta-model-list" class="t3lui-ta-list"></div>
+            <div class="t3lui-ta-legend">
+              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-in"></span>${esc(ta.newIn)}</span>
+              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-cache"></span>${esc(ta.cacheHit)}</span>
+              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-think"></span>${esc(ta.thinkLbl)}</span>
+              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-out"></span>${esc(ta.outLbl)}</span>
+            </div>
+          </div>
+
+          <div class="t3lui-ta-card">
+            <div class="t3lui-ta-card-head">
+              <div>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.scenTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.scenDesc)}</p>
+              </div>
+            </div>
+            <div id="t3lui-ta-scenario-list" class="t3lui-ta-list"></div>
+          </div>
+        </section>
+
+        <section class="t3lui-ta-card">
+          <div class="t3lui-ta-card-head">
+            <div>
+              <h2 class="t3lui-ta-card-h2">${esc(ta.explorerTitle)}</h2>
+              <p class="t3lui-ta-card-desc">${esc(ta.explorerDesc)}</p>
+            </div>
+            <div class="t3lui-ta-seg" id="t3lui-ta-explorer-sw">
+              <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'sessions' ? 'is-active' : ''}" data-em="sessions">${esc(ta.modeSessions)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'projects' ? 'is-active' : ''}" data-em="projects">${esc(ta.modeProjects)}</button>
+            </div>
+          </div>
+
+          <div id="t3lui-ta-project-chips" class="t3lui-ta-chips"></div>
+
+          <div class="t3lui-ta-toolbar">
+            <input id="t3lui-ta-search-input" class="t3lui-ta-input" type="text" placeholder="${esc(ta.searchPh)}" value="${esc(ui.search || '')}" />
+            <select id="t3lui-ta-sort-select" class="t3lui-ta-select">
+              ${Object.entries(ta.sorts)
+                .map(([k, lbl]) => `<option value="${esc(k)}" ${ui.sort === k ? 'selected' : ''}>${esc(lbl)}</option>`)
+                .join('')}
+            </select>
+            <label class="t3lui-ta-check-lbl">
+              <input id="t3lui-ta-lowcache-cb" type="checkbox" ${ui.lowCacheOnly ? 'checked' : ''} />
+              <span>${esc(ta.lowCacheOnly)}</span>
+            </label>
+          </div>
+
+          <div id="t3lui-ta-explorer-body"></div>
+        </section>
+      </div>
+    `;
+
+    bindAnalyticsPanelEvents(panel);
+    return panel;
+  }
+
+  function downloadBlobFile(filename, mime, content) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 500);
+  }
+
+  function bindAnalyticsPanelEvents(panel) {
+    panel.addEventListener('scroll', hideTaTooltip, { passive: true });
+
+    panel.querySelector('#t3lui-ta-currency-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cur]');
+      if (!btn || !state.taUi) return;
+      const cur = btn.getAttribute('data-cur') === 'CNY' ? 'CNY' : 'USD';
+      state.taUi.currency = cur;
+      state.taUi._currencyInit = true;
+      void persistConfigPatch({ analytics: { currency: cur } });
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-metric-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-m]');
+      if (!btn || !state.taUi) return;
+      state.taUi.metric = btn.getAttribute('data-m') || 'cost';
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-range-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-r]');
+      if (!btn || !state.taUi) return;
+      state.taUi.rangeDays = Number(btn.getAttribute('data-r') || 30);
+      state.taUi.sessionsLimit = 150;
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-provider-sel')?.addEventListener('change', (e) => {
+      if (!state.taUi) return;
+      state.taUi.provider = e.target.value || 'all';
+      state.taUi.sessionsLimit = 150;
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-refresh-btn')?.addEventListener('click', (e) => {
+      void fetchTokenAnalyticsData(Boolean(e.shiftKey));
+    });
+
+    panel.querySelector('#t3lui-ta-exp-json')?.addEventListener('click', () => {
+      if (!A || !cachedTaVm || !state.taUi) return;
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadBlobFile(`t3code-token-analytics-${stamp}.json`, 'application/json;charset=utf-8', A.exportAnalyticsToJson(cachedTaVm, state.taUi));
+    });
+
+    panel.querySelector('#t3lui-ta-exp-csv')?.addEventListener('click', () => {
+      if (!A || !cachedTaVm || !state.taUi) return;
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadBlobFile(`t3code-token-analytics-${stamp}.csv`, 'text/csv;charset=utf-8', A.exportAnalyticsToCsv(cachedTaVm, state.taUi));
+    });
+
+    panel.querySelector('#t3lui-ta-clear-filters')?.addEventListener('click', () => {
+      if (!state.taUi) return;
+      state.taUi.filters = { date: null, model: null, pool: null, scenario: null, projectKey: null };
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-daily-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-dm]');
+      if (!btn || !state.taUi) return;
+      state.taUi.dailyMode = btn.getAttribute('data-dm') || 'heatmap';
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-model-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mg]');
+      if (!btn || !state.taUi) return;
+      state.taUi.modelGroup = btn.getAttribute('data-mg') || 'model';
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-explorer-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-em]');
+      if (!btn || !state.taUi) return;
+      state.taUi.explorerMode = btn.getAttribute('data-em') || 'sessions';
+      renderAnalyticsExplorerOnly();
+    });
+
+    panel.querySelector('#t3lui-ta-search-input')?.addEventListener('input', (e) => {
+      if (!state.taUi) return;
+      state.taUi.search = e.target.value || '';
+      state.taUi.sessionsLimit = 150;
+      renderAnalyticsExplorerOnly();
+    });
+
+    panel.querySelector('#t3lui-ta-sort-select')?.addEventListener('change', (e) => {
+      if (!state.taUi) return;
+      state.taUi.sort = e.target.value || 'metric';
+      renderAnalyticsExplorerOnly();
+    });
+
+    panel.querySelector('#t3lui-ta-lowcache-cb')?.addEventListener('change', (e) => {
+      if (!state.taUi) return;
+      state.taUi.lowCacheOnly = Boolean(e.target.checked);
+      renderAnalyticsExplorerOnly();
+    });
+  }
+
+  function updateAnalyticsHeaderStatus() {
+    const panel = document.getElementById(TA_PANEL_ID);
+    if (!panel) return;
+    const badge = panel.querySelector('#t3lui-ta-header-badge');
+    const btn = panel.querySelector('#t3lui-ta-refresh-btn');
+    const ta = t().ta;
+    if (btn) btn.disabled = state.analyticsLoading;
+    if (!badge) return;
+    if (state.analyticsLoading) {
+      badge.textContent = ta.syncing;
+    } else if (state.analyticsPayload) {
+      const s = state.analyticsPayload;
+      badge.textContent = ta.syncDone(s.scanDurationMs ?? 0, Boolean(s.cacheHit), s.sources?.totalSessions ?? 0);
+    } else {
+      badge.textContent = ta.syncIdle;
+    }
+  }
+
+  function syncAnalyticsSwitchers(panel, ui) {
+    panel.querySelectorAll('#t3lui-ta-currency-sw [data-cur]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-cur') === ui.currency);
+    });
+    panel.querySelectorAll('#t3lui-ta-metric-sw [data-m]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-m') === ui.metric);
+    });
+    panel.querySelectorAll('#t3lui-ta-range-sw [data-r]').forEach((b) => {
+      b.classList.toggle('is-active', Number(b.getAttribute('data-r')) === ui.rangeDays);
+    });
+    panel.querySelectorAll('#t3lui-ta-daily-sw [data-dm]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-dm') === ui.dailyMode);
+    });
+    panel.querySelectorAll('#t3lui-ta-model-sw [data-mg]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-mg') === ui.modelGroup);
+    });
+    panel.querySelectorAll('#t3lui-ta-explorer-sw [data-em]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-em') === ui.explorerMode);
+    });
+    const provSel = panel.querySelector('#t3lui-ta-provider-sel');
+    if (provSel) {
+      const counts = state.analyticsPayload?.sources?.providerCounts || {};
+      const known = ['antigravity', 'codex', 'claude', 'grok', 'pi'].filter((p) => (counts[p] || 0) > 0 || ui.provider === p);
+      if (known.length > 0) {
+        const labels = { antigravity: 'Antigravity', codex: 'Codex', claude: 'Claude', grok: 'Grok', pi: 'Pi' };
+        const expectedHtml = [`<option value="all">${esc(t().ta.providerAll)}</option>`]
+          .concat(known.map((p) => `<option value="${esc(p)}">${esc(labels[p] || p)} (${counts[p] || 0})</option>`))
+          .join('');
+        if (provSel.innerHTML !== expectedHtml) provSel.innerHTML = expectedHtml;
+      }
+      provSel.value = ui.provider || 'all';
+    }
+    const legend = panel.querySelector('#t3lui-ta-hm-legend');
+    if (legend) legend.style.display = ui.dailyMode === 'heatmap' ? '' : 'none';
+  }
+
+  function toggleTaFilter(key, val) {
+    if (!state.taUi) return;
+    const f = state.taUi.filters;
+    f[key] = f[key] === val ? null : val;
+    renderAnalyticsDashboard();
+  }
+
+  function fmtMoney(usd) {
+    if (!A || !state.taUi) return `$${Number(usd || 0).toFixed(2)}`;
+    return A.formatCurrency(usd, state.taUi.currency, state.taUi.usdToCnyRate);
+  }
+
+  function renderForecastCardHtml(vm, ta) {
+    const forecasts = vm?.forecasts || [];
+    if (forecasts.length === 0) {
+      return `
+        <div class="t3lui-ta-kpi">
+          <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiForecast)}</span></div>
+          <div class="t3lui-ta-kpi-val" style="font-size:15px">--</div>
+          <div class="t3lui-ta-kpi-sub">${esc(ta.forecastNone)}</div>
+        </div>
+      `;
+    }
+    const rowsHtml = forecasts.slice(0, 4).map((f) => {
+      let badgeTxt = ta.forecastOk;
+      if (f.status === 'crit' && f.estHoursToDeplete !== null) {
+        badgeTxt = ta.forecastCrit(f.estHoursToDeplete.toFixed(1));
+      } else if (f.status === 'warn' && f.estHoursToDeplete !== null) {
+        badgeTxt = ta.forecastWarn(f.estHoursToDeplete.toFixed(1));
+      } else if (f.burnPctPerHour !== null) {
+        badgeTxt = `${f.burnPctPerHour.toFixed(1)}%/h`;
+      }
+      const rateSuffix = f.tokensPerHour > 0 ? ` · ${A.formatCompactToken(f.tokensPerHour)}/h` : '';
+      return `
+        <div class="t3lui-ta-forecast-row">
+          <span class="t3lui-ta-forecast-name" title="${esc(`${f.accountName} · ${f.label}`)}">${esc(f.accountName)} (${esc(f.label)})</span>
+          <span class="t3lui-ta-forecast-meta" data-level="${esc(f.status)}">${Math.round(f.remainingPct)}% · ${esc(badgeTxt + rateSuffix)}</span>
+        </div>
+      `;
+    }).join('');
+    const worst = forecasts.some((x) => x.status === 'crit') ? 'crit' : forecasts.some((x) => x.status === 'warn') ? 'warn' : 'ok';
+    return `
+      <div class="t3lui-ta-kpi" id="t3lui-ta-kpi-forecast">
+        <div class="t3lui-ta-kpi-head">
+          <span>${esc(ta.kpiForecast)}</span>
+          <span class="t3lui-ta-kpi-badge" data-level="${worst}">${forecasts.length}</span>
+        </div>
+        <div class="t3lui-ta-forecast-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderAnalyticsForecastOnly() {
+    if (!state.analyticsActive || !state.analyticsPayload || !A || !state.taUi) return;
+    const box = document.getElementById('t3lui-ta-kpi-forecast');
+    if (!box) return;
+    cachedTaVm = A.computeAnalyticsViewModel(state.analyticsPayload, state.taUi, state.accounts, { zh: isZh() });
+    box.outerHTML = renderForecastCardHtml(cachedTaVm, t().ta);
+  }
+
+  function renderAnalyticsExplorerOnly() {
+    const panel = document.getElementById(TA_PANEL_ID);
+    if (!panel || !A || !state.taUi || !state.analyticsPayload) return;
+    const ta = t().ta;
+    const ui = state.taUi;
+    const vm = A.computeAnalyticsViewModel(state.analyticsPayload, ui, state.accounts, { zh: isZh() });
+    cachedTaVm = vm;
+    syncAnalyticsSwitchers(panel, ui);
+
+    const chipsBox = panel.querySelector('#t3lui-ta-project-chips');
+    if (chipsBox) {
+      chipsBox.innerHTML = vm.projects.slice(0, 12).map((p) => {
+        const active = ui.filters.projectKey === p.key;
+        return `<button type="button" class="t3lui-ta-chip ${active ? 'is-active' : ''}" data-pk="${esc(p.key)}">
+          ${esc(p.name)} · ${esc(A.formatMetricValue(p, ui.metric, ui.currency, ui.usdToCnyRate))}
+        </button>`;
+      }).join('');
+      chipsBox.querySelectorAll('[data-pk]').forEach((b) => {
+        b.addEventListener('click', () => toggleTaFilter('projectKey', b.getAttribute('data-pk')));
+      });
+    }
+
+    const body = panel.querySelector('#t3lui-ta-explorer-body');
+    if (!body) return;
+
+    if (ui.explorerMode === 'projects') {
+      if (vm.projects.length === 0) {
+        body.innerHTML = `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`;
+        return;
+      }
+      body.innerHTML = `<div class="t3lui-ta-proj-grid">${vm.projects.map((p) => {
+        const cr = A.calcCacheRate(p);
+        const active = ui.filters.projectKey === p.key;
+        return `<button type="button" class="t3lui-ta-proj-card ${active ? 'is-active' : ''}" data-pk="${esc(p.key)}">
+          <div class="t3lui-ta-row-top">
+            <span class="t3lui-ta-row-name">${esc(p.name)}</span>
+            <span class="t3lui-ta-row-vals">${esc(fmtMoney(p.cost))}</span>
+          </div>
+          <div class="t3lui-ta-row-sub">
+            <span>${p.sessionCount} ${esc(ta.sessionsUnit)} · ${p.calls} ${esc(ta.callsUnit)}</span>
+            <span>${cr !== null ? `${cr.toFixed(1)}% cache` : '--'}</span>
+          </div>
+          <div class="t3lui-ta-row-sub">
+            <span>${esc(p.providers.join(' / '))}</span>
+            <span>${esc(A.formatCompactToken(A.getTotalTokens(p)))} tok</span>
+          </div>
+        </button>`;
+      }).join('')}</div>`;
+      body.querySelectorAll('[data-pk]').forEach((b) => {
+        b.addEventListener('click', () => toggleTaFilter('projectKey', b.getAttribute('data-pk')));
+      });
+      return;
+    }
+
+    if (vm.sessions.length === 0) {
+      body.innerHTML = `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`;
+      return;
+    }
+
+    const limit = ui.sessionsLimit || 150;
+    const shown = vm.sessions.slice(0, limit);
+    const renderSessRow = (s, isChild = false) => {
+      const cr = A.calcCacheRate(s);
+      const lowCache = cr !== null && cr < 80;
+      const children = !isChild ? s.children || [] : [];
+      const expanded = Boolean(ui.expandedParents[s.id]);
+      const dateStr = s.lastTs
+        ? new Date(s.lastTs).toLocaleString(isZh() ? 'zh-CN' : 'en-GB', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+          })
+        : '--';
+      const perfText =
+        s.avgTps || s.avgTtftSec
+          ? `${s.avgTps ? `${s.avgTps.toFixed(1)}/s` : '--'}${s.avgTtftSec ? ` · ${s.avgTtftSec.toFixed(1)}s` : ''}`
+          : '--';
+      return `<tr class="${isChild ? 'is-child' : ''}">
+        <td>
+          <div class="t3lui-ta-sess-title" title="${esc(s.title)}">${isChild ? '↳ ' : ''}${esc(s.title)}</div>
+          <div class="t3lui-ta-sess-meta">
+            <span class="t3lui-ta-tag">${esc(s.projectName)}</span>
+            <span class="t3lui-ta-tag">${esc(s.pool)}</span>
+            ${s.isSubagent ? `<span class="t3lui-ta-tag">${esc(ta.subagentBadge)}</span>` : ''}
+            ${
+              children.length > 0
+                ? `<button type="button" class="t3lui-ta-expand-btn" data-exp="${esc(s.id)}">${expanded ? '▾' : '▸'} ${esc(ta.expandChildren(children.length))}</button>`
+                : ''
+            }
+          </div>
+        </td>
+        <td>
+          <div style="font-size:11.5px;font-weight:500">${esc(s.primaryModel || '--')}</div>
+          <div class="t3lui-ta-sess-meta">${esc((s.scenarios || []).slice(0, 2).map((sc) => ta.scenarios[sc]?.label || sc).join(' · '))}</div>
+        </td>
+        <td class="t3lui-ta-num">${s.calls}</td>
+        <td class="t3lui-ta-num">
+          <div>${esc(fmtMoney(s.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(s)))}</div>
+          <div style="font-size:10.5px;color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(s.inTok))} / ${esc(A.formatCompactToken(s.crTok))} / ${esc(A.formatCompactToken(s.outTok))}</div>
+        </td>
+        <td class="t3lui-ta-num" style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(perfText)}</td>
+        <td class="t3lui-ta-num" style="color:${lowCache ? 'var(--t3lui-warn)' : 'var(--t3lui-ok)'}">${cr !== null ? `${cr.toFixed(1)}%` : '--'}</td>
+        <td class="t3lui-ta-num" style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(dateStr)}</td>
+      </tr>`;
+    };
+
+    const htmlRows = [];
+    for (const s of shown) {
+      htmlRows.push(renderSessRow(s, false));
+      if (ui.expandedParents[s.id] && s.children?.length) {
+        for (const ch of s.children) htmlRows.push(renderSessRow(ch, true));
+      }
+    }
+    const rem = vm.sessions.length - shown.length;
+
+    body.innerHTML = `
+      <div class="t3lui-ta-table-wrap">
+        <table class="t3lui-ta-table">
+          <thead>
+            <tr>
+              <th>${esc(ta.colSession)}</th>
+              <th>${esc(ta.colModel)}</th>
+              <th class="t3lui-ta-num">${esc(ta.colCalls)}</th>
+              <th class="t3lui-ta-num">${esc(ta.colConsume)}</th>
+              <th class="t3lui-ta-num">${esc(ta.colPerf)}</th>
+              <th class="t3lui-ta-num">${esc(ta.colCache)}</th>
+              <th class="t3lui-ta-num">${esc(ta.colRecent)}</th>
+            </tr>
+          </thead>
+          <tbody>${htmlRows.join('')}</tbody>
+        </table>
+      </div>
+      ${
+        rem > 0
+          ? `<div style="margin-top:8px;text-align:center"><button type="button" id="t3lui-ta-load-more" class="t3lui-ta-action-btn">${esc(ta.loadMore(rem))}</button></div>`
+          : ''
+      }
+    `;
+
+    body.querySelectorAll('[data-exp]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.getAttribute('data-exp');
+        ui.expandedParents[id] = !ui.expandedParents[id];
+        renderAnalyticsExplorerOnly();
+      });
+    });
+    body.querySelector('#t3lui-ta-load-more')?.addEventListener('click', () => {
+      ui.sessionsLimit = limit + 150;
+      renderAnalyticsExplorerOnly();
+    });
+  }
+
+  function renderAnalyticsDashboard() {
+    const panel = document.getElementById(TA_PANEL_ID);
+    if (!panel || !A || !state.analyticsActive) return;
+    const ta = t().ta;
+    const ui = ensureTaStateSynced();
+    updateAnalyticsHeaderStatus();
+    syncAnalyticsSwitchers(panel, ui);
+
+    if (state.analyticsLoading && !state.analyticsPayload) {
+      panel.querySelector('#t3lui-ta-kpis').innerHTML = `<div class="t3lui-ta-sub">${esc(ta.loadingMsg)}</div>`;
+      return;
+    }
+    if (state.analyticsError && !state.analyticsPayload) {
+      panel.querySelector('#t3lui-ta-kpis').innerHTML = `<div class="t3lui-ta-sub" style="color:var(--t3lui-crit)">${esc(state.analyticsError)}</div>`;
+      return;
+    }
+    if (!state.analyticsPayload) return;
+
+    const vm = A.computeAnalyticsViewModel(state.analyticsPayload, ui, state.accounts, { zh: isZh() });
+    cachedTaVm = vm;
+
+    // 1. Filters bar
+    const pillsEl = panel.querySelector('#t3lui-ta-filter-pills');
+    const clearBtn = panel.querySelector('#t3lui-ta-clear-filters');
+    const activeFilters = [
+      ui.filters.date ? { k: 'date', label: ui.filters.date } : null,
+      ui.filters.model ? { k: 'model', label: ui.filters.model } : null,
+      ui.filters.pool ? { k: 'pool', label: ui.filters.pool } : null,
+      ui.filters.scenario ? { k: 'scenario', label: ta.scenarios[ui.filters.scenario]?.label || ui.filters.scenario } : null,
+      ui.filters.projectKey
+        ? { k: 'projectKey', label: vm.projects.find((p) => p.key === ui.filters.projectKey)?.name || ui.filters.projectKey }
+        : null
+    ].filter(Boolean);
+
+    if (pillsEl) {
+      pillsEl.innerHTML =
+        activeFilters.length === 0
+          ? `<span class="t3lui-ta-filter-placeholder">${esc(ta.filtersEmpty)}</span>`
+          : activeFilters
+              .map((af) => `<button type="button" class="t3lui-ta-filter-pill" data-fk="${esc(af.k)}">${esc(af.label)} ×</button>`)
+              .join('');
+      pillsEl.querySelectorAll('[data-fk]').forEach((b) => {
+        b.addEventListener('click', () => {
+          ui.filters[b.getAttribute('data-fk')] = null;
+          renderAnalyticsDashboard();
+        });
+      });
+    }
+    if (clearBtn) clearBtn.disabled = activeFilters.length === 0;
+
+    // 2. 6 Core KPI Cards
+    const tt = vm.totals;
+    const cacheLvl = vm.cacheRatePct !== null && vm.cacheRatePct < 80 ? 'warn' : 'ok';
+    const perfText =
+      vm.avgTps || vm.avgTtftSec
+        ? `${vm.avgTps ? `${vm.avgTps.toFixed(1)} tok/s` : '--'} · TTFT ${vm.avgTtftSec ? `${vm.avgTtftSec.toFixed(2)}s` : '--'}`
+        : '--';
+    panel.querySelector('#t3lui-ta-kpis').innerHTML = `
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head">
+          <span>${esc(ta.kpiCost)}</span>
+          ${tt.unpriced > 0 ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(tt.unpriced))}</span>` : ''}
+        </div>
+        <div class="t3lui-ta-kpi-val">${esc(fmtMoney(tt.cost))}</div>
+        <div class="t3lui-ta-kpi-sub">
+          <span>${esc(ta.avgDaily)} ${esc(fmtMoney(vm.avgDailyCostUsd))}</span>
+          <span>·</span>
+          <span>${esc(ta.activeDays(vm.activeDaysCount))}</span>
+        </div>
+      </div>
+
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiTokens)}</span></div>
+        <div class="t3lui-ta-kpi-val">${esc(A.formatCompactToken(vm.totalTokens))}</div>
+        <div class="t3lui-ta-kpi-sub">
+          <span>${esc(ta.newIn)} ${esc(A.formatCompactToken(tt.inTok))}</span>
+          <span>·</span>
+          <span>${esc(ta.cacheHit)} ${esc(A.formatCompactToken(tt.crTok))}</span>
+          <span>·</span>
+          <span>${esc(ta.outLbl)} ${esc(A.formatCompactToken(tt.outTok))}</span>
+        </div>
+      </div>
+
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head">
+          <span>${esc(ta.kpiCache)}</span>
+          <span class="t3lui-ta-kpi-badge" data-level="${cacheLvl}">${esc(ta.cacheSaved(fmtMoney(tt.save)))}</span>
+        </div>
+        <div class="t3lui-ta-kpi-val">${vm.cacheRatePct !== null ? `${vm.cacheRatePct.toFixed(1)}%` : '--'}</div>
+        <div class="t3lui-ta-kpi-sub">${esc(vm.cacheRatePct !== null && vm.cacheRatePct < 80 ? ta.lowCacheTip : `${ta.cacheWrite} ${A.formatCompactToken(tt.cwTok)}`)}</div>
+      </div>
+
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiSessions)}</span></div>
+        <div class="t3lui-ta-kpi-val">${tt.calls.toLocaleString()} ${esc(ta.callsUnit)}</div>
+        <div class="t3lui-ta-kpi-sub">
+          <span>${vm.sessionCount} ${esc(ta.sessionsUnit)}</span>
+          ${vm.subagentCount > 0 ? `<span>(${vm.subagentCount} ${esc(ta.subUnit)})</span>` : ''}
+          <span>·</span>
+          <span>${vm.projects.length} ${esc(ta.projUnit)}</span>
+        </div>
+      </div>
+
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiPerf)}</span></div>
+        <div class="t3lui-ta-kpi-val" style="font-size:17px">${esc(perfText)}</div>
+        <div class="t3lui-ta-kpi-sub">
+          <span>${esc(ta.thinkLbl)} ${vm.thinkSharePct !== null ? `${vm.thinkSharePct.toFixed(1)}%` : '--'} (${esc(A.formatCompactToken(tt.thTok))})</span>
+        </div>
+      </div>
+
+      ${renderForecastCardHtml(vm, ta)}
+    `;
+
+    // 3. Daily stage (heatmap | bars | hourly)
+    const stage = panel.querySelector('#t3lui-ta-daily-stage');
+    if (stage) {
+      if (ui.dailyMode === 'heatmap') {
+        const hm = vm.heatmap;
+        const colStep = 16;
+        const monthsHtml = hm.monthLabels
+          .map((ml) => `<span class="t3lui-ta-hm-month" style="left:${ml.col * colStep}px">${esc(ml.label)}</span>`)
+          .join('');
+        const colsHtml = hm.weeks.map((week) =>
+          `<div class="t3lui-ta-hm-col">${week.map((c) => {
+            const sel = ui.filters.date === c.date;
+            return `<button type="button" class="t3lui-ta-hm-cell ${sel ? 'is-selected' : ''}" data-lvl="${c.level}" data-date="${c.inRange ? esc(c.date) : ''}"></button>`;
+          }).join('')}</div>`
+        ).join('');
+        const dows = ta.dowLabels;
+        stage.innerHTML = `
+          <div class="t3lui-ta-hm-scroll">
+            <div class="t3lui-ta-hm-inner">
+              <div class="t3lui-ta-hm-months">${monthsHtml}</div>
+              <div class="t3lui-ta-hm-body">
+                <div class="t3lui-ta-hm-days"><span>${esc(dows[0])}</span><span></span><span>${esc(dows[2])}</span><span></span><span>${esc(dows[4])}</span><span></span><span>${esc(dows[6])}</span></div>
+                <div class="t3lui-ta-hm-grid">${colsHtml}</div>
+              </div>
+            </div>
+          </div>
+        `;
+        const cellMap = new Map(hm.cells.map((c) => [c.date, c]));
+        stage.querySelectorAll('.t3lui-ta-hm-cell[data-date]').forEach((btn) => {
+          const d = btn.getAttribute('data-date');
+          if (!d) return;
+          btn.addEventListener('mouseenter', () => {
+            const c = cellMap.get(d);
+            if (!c) return;
+            const cr = A.calcCacheRate(c.totals);
+            showTaTooltip(btn, `
+              <div style="font-weight:600;margin-bottom:3px">${esc(c.date)}</div>
+              <div>${esc(fmtMoney(c.totals.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(c.totals)))} tok · ${c.totals.calls} ${esc(ta.callsUnit)}</div>
+              <div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:2px">${esc(ta.colCache)} ${cr !== null ? `${cr.toFixed(1)}%` : '--'}</div>
+            `);
+          });
+          btn.addEventListener('mouseleave', hideTaTooltip);
+          btn.addEventListener('click', () => toggleTaFilter('date', d));
+        });
+      } else if (ui.dailyMode === 'bars') {
+        const bars = vm.dailyBars;
+        const max = vm.dailyBarMax || 1;
+        stage.innerHTML = `<div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(${Math.max(1, bars.length)},minmax(0,1fr))">${bars.map((b) => {
+          const tTot = b.totals;
+          const pctH = Math.max(b.metricValue > 0 ? 4 : 0, Math.round((b.metricValue / max) * 100));
+          const sum = Math.max(1, A.getTotalTokens(tTot));
+          const outH = Math.round(((tTot.outTok || 0) / sum) * pctH);
+          const crH = Math.round(((tTot.crTok || 0) / sum) * pctH);
+          const inH = Math.max(0, pctH - outH - crH);
+          const sel = ui.filters.date === b.date;
+          return `<div class="t3lui-ta-bar-col ${sel ? 'is-selected' : ''}" data-bdate="${esc(b.date)}" title="${esc(`${b.date}: ${fmtMoney(tTot.cost)} / ${A.formatCompactToken(b.totalTok)}`)}">
+            <div class="t3lui-ta-bar-track">
+              <div class="t3lui-ta-bar-seg-out" style="height:${outH}%"></div>
+              <div class="t3lui-ta-bar-seg-cache" style="height:${crH}%"></div>
+              <div class="t3lui-ta-bar-seg-in" style="height:${inH}%"></div>
+            </div>
+            <span class="t3lui-ta-bar-lbl">${esc(b.label)}</span>
+          </div>`;
+        }).join('')}</div>`;
+        stage.querySelectorAll('[data-bdate]').forEach((el) => {
+          el.addEventListener('click', () => toggleTaFilter('date', el.getAttribute('data-bdate')));
+        });
+      } else {
+        const hrs = vm.hourlyBuckets;
+        const max = vm.hourlyMax || 1;
+        stage.innerHTML = `<div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(24,minmax(0,1fr))">${hrs.map((h) => {
+          const val = A.getMetricValue(h, ui.metric);
+          const pctH = Math.max(val > 0 ? 4 : 0, Math.round((val / max) * 100));
+          return `<div class="t3lui-ta-bar-col" title="${esc(`${h.label}:00 · ${fmtMoney(h.cost)} · ${A.formatCompactToken(h.inTok + h.crTok + h.outTok)} · ${h.calls} ${ta.callsUnit}`)}">
+            <div class="t3lui-ta-bar-track"><div class="t3lui-ta-bar-seg-hour" style="height:${pctH}%"></div></div>
+            <span class="t3lui-ta-bar-lbl">${h.hour % 3 === 0 ? esc(h.label) : ''}</span>
+          </div>`;
+        }).join('')}</div>`;
+      }
+    }
+
+    // 4. Models / Pools list
+    const mList = panel.querySelector('#t3lui-ta-model-list');
+    if (mList) {
+      const items = ui.modelGroup === 'pool' ? vm.pools : vm.models;
+      const filterKey = ui.modelGroup === 'pool' ? 'pool' : 'model';
+      const totalMetric = items.reduce((acc, it) => acc + A.getMetricValue(it, ui.metric), 0) || 1;
+      mList.innerHTML =
+        items.length === 0
+          ? `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`
+          : items.map((it) => {
+              const mv = A.getMetricValue(it, ui.metric);
+              const share = ((mv / totalMetric) * 100).toFixed(1);
+              const cr = A.calcCacheRate(it);
+              const tokSum = Math.max(1, it.inTok + it.crTok + it.cwTok + it.thTok + it.rsTok);
+              const pIn = ((it.inTok + it.cwTok) / tokSum) * 100;
+              const pCr = (it.crTok / tokSum) * 100;
+              const pTh = (it.thTok / tokSum) * 100;
+              const pRs = Math.max(0, 100 - pIn - pCr - pTh);
+              const active = ui.filters[filterKey] === it.key;
+              return `<button type="button" class="t3lui-ta-row-btn ${active ? 'is-active' : ''}" data-fk="${filterKey}" data-fv="${esc(it.key)}">
+                <div class="t3lui-ta-row-top">
+                  <span class="t3lui-ta-row-name">${esc(it.key)}</span>
+                  <span class="t3lui-ta-row-vals">
+                    <span>${esc(fmtMoney(it.cost))}</span>
+                    <span style="color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(A.getTotalTokens(it)))}</span>
+                    <span style="color:var(--t3lui-fg-muted)">${share}%</span>
+                  </span>
+                </div>
+                <div class="t3lui-ta-row-bar">
+                  <div class="t3lui-ta-seg-in" style="width:${pIn.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-cache" style="width:${pCr.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-think" style="width:${pTh.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-out" style="width:${pRs.toFixed(1)}%"></div>
+                </div>
+                <div class="t3lui-ta-row-sub">
+                  <span>${it.calls} ${esc(ta.callsUnit)}</span>
+                  <span>${cr !== null ? `${cr.toFixed(1)}% cache` : '--'}</span>
+                </div>
+              </button>`;
+            }).join('');
+      mList.querySelectorAll('[data-fv]').forEach((b) => {
+        b.addEventListener('click', () => toggleTaFilter(b.getAttribute('data-fk'), b.getAttribute('data-fv')));
+      });
+    }
+
+    // 5. Scenarios list
+    const sList = panel.querySelector('#t3lui-ta-scenario-list');
+    if (sList) {
+      const totalMetric = vm.scenarios.reduce((acc, s) => acc + A.getMetricValue(s, ui.metric), 0) || 1;
+      const scenColors = {
+        tools: 'var(--t3lui-ta-c1)',
+        subagent: 'var(--t3lui-ta-c2)',
+        chat: 'var(--t3lui-ta-c3)',
+        planning: 'var(--t3lui-ta-c4)',
+        memory: 'var(--t3lui-ta-c5)',
+        internal: 'var(--t3lui-ta-c6)'
+      };
+      sList.innerHTML =
+        vm.scenarios.length === 0
+          ? `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`
+          : vm.scenarios.map((sc) => {
+              const mv = A.getMetricValue(sc, ui.metric);
+              const sharePct = (mv / totalMetric) * 100;
+              const cr = A.calcCacheRate(sc);
+              const meta = ta.scenarios[sc.key] || { label: sc.key, desc: '' };
+              const active = ui.filters.scenario === sc.key;
+              return `<button type="button" class="t3lui-ta-row-btn ${active ? 'is-active' : ''}" data-sc="${esc(sc.key)}">
+                <div class="t3lui-ta-row-top">
+                  <span class="t3lui-ta-row-name"><span class="t3lui-ta-swatch" style="background:${scenColors[sc.key] || 'var(--t3lui-ta-c6)'}"></span>${esc(meta.label)}</span>
+                  <span class="t3lui-ta-row-vals">
+                    <span>${esc(fmtMoney(sc.cost))}</span>
+                    <span style="color:var(--t3lui-fg-muted)">${sharePct.toFixed(1)}%</span>
+                  </span>
+                </div>
+                <div class="t3lui-ta-row-bar"><div style="width:${sharePct.toFixed(1)}%;height:100%;background:${scenColors[sc.key] || 'var(--t3lui-ta-c6)'}"></div></div>
+                <div class="t3lui-ta-row-sub">
+                  <span>${esc(meta.desc)}</span>
+                  <span>${sc.calls} ${esc(ta.callsUnit)}${cr !== null ? ` · ${cr.toFixed(1)}%` : ''}</span>
+                </div>
+              </button>`;
+            }).join('');
+      sList.querySelectorAll('[data-sc]').forEach((b) => {
+        b.addEventListener('click', () => toggleTaFilter('scenario', b.getAttribute('data-sc')));
+      });
+    }
+
+    // 6. Explorer
+    renderAnalyticsExplorerOnly();
+
+    if (state.pendingRestoreScrollTop > 0) {
+      panel.scrollTop = state.pendingRestoreScrollTop;
+      state.pendingRestoreScrollTop = 0;
+    }
+  }
+
+  function syncSettingsAnalyticsMount() {
+    if (!A || config.enabled === false || config.modules?.tokenAnalytics === false) {
+      document.getElementById(TA_NAV_SECTION_ID)?.remove();
+      document.getElementById(TA_PANEL_ID)?.remove();
+      hideTaTooltip();
+      state.analyticsActive = false;
+      return;
+    }
+
+    const nav = findSettingsNav();
+    if (!nav) {
+      if (state.analyticsActive) {
+        state.analyticsActive = false;
+        hideTaTooltip();
+      }
+      return;
+    }
+
+    const firstSectionBtn = nav.querySelector('[data-settings-section]');
+    const firstGroupRole = firstSectionBtn?.closest?.('[role="group"]');
+    const firstGroupWrap = firstGroupRole?.parentElement;
+    const navGroupsRoot = firstGroupWrap?.parentElement;
+    if (!firstSectionBtn || !firstGroupWrap || !navGroupsRoot) {
+      document.getElementById(TA_NAV_SECTION_ID)?.remove();
+      return;
+    }
+
+    if (nav.dataset.t3luiBound !== '1') {
+      nav.dataset.t3luiBound = '1';
+      nav.addEventListener('click', (e) => {
+        if (e.target.closest?.('[data-settings-section]')) {
+          setAnalyticsActive(false);
+        }
+      });
+      const searchBox = nav.querySelector('input[role="combobox"]');
+      searchBox?.addEventListener('input', () => {
+        if (state.analyticsActive) setAnalyticsActive(false);
+      });
+    }
+
+    let sectionEl = document.getElementById(TA_NAV_SECTION_ID);
+    const tr = t();
+    if (!sectionEl) {
+      sectionEl = document.createElement('div');
+      sectionEl.id = TA_NAV_SECTION_ID;
+      sectionEl.setAttribute('data-t3lui-owned', '1');
+      sectionEl.className = firstGroupWrap.className;
+
+      const firstH3 = firstGroupWrap.querySelector('h3');
+      const firstUl = firstGroupRole.querySelector('ul');
+      const firstLi = firstSectionBtn.closest('li');
+
+      const heading = document.createElement('h3');
+      heading.id = 't3lui-settings-nav-ext';
+      heading.className = (firstH3?.className || '').replace(/\bsr-only\b/g, '').trim();
+      heading.textContent = tr.localExtGroup;
+
+      const groupDiv = document.createElement('div');
+      groupDiv.setAttribute('role', 'group');
+      groupDiv.setAttribute('aria-labelledby', heading.id);
+
+      const ul = document.createElement('ul');
+      if (firstUl?.className) ul.className = firstUl.className;
+
+      const li = document.createElement('li');
+      if (firstLi?.className) li.className = firstLi.className;
+
+      const btn = document.createElement('button');
+      btn.id = TA_NAV_BTN_ID;
+      btn.type = 'button';
+      btn.className = firstSectionBtn.className;
+      btn.innerHTML = `
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4 shrink-0" style="opacity:0.85">
+          <path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>
+        </svg>
+        <span class="truncate">${esc(tr.tokenNavTitle)}</span>
+      `;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setAnalyticsActive(true);
+      });
+
+      li.appendChild(btn);
+      ul.appendChild(li);
+      groupDiv.appendChild(ul);
+      sectionEl.appendChild(heading);
+      sectionEl.appendChild(groupDiv);
+      navGroupsRoot.appendChild(sectionEl);
+    } else {
+      if (sectionEl.parentElement !== navGroupsRoot) {
+        navGroupsRoot.appendChild(sectionEl);
+      }
+      const h = sectionEl.querySelector('#t3lui-settings-nav-ext');
+      const span = sectionEl.querySelector(`#${TA_NAV_BTN_ID} span.truncate`);
+      if (h && h.textContent !== tr.localExtGroup) h.textContent = tr.localExtGroup;
+      if (span && span.textContent !== tr.tokenNavTitle) span.textContent = tr.tokenNavTitle;
+    }
+
+    ensureAnalyticsPanelSkeleton();
+
+    if (state.pendingOpenAnalytics && Date.now() < state.pendingOpenAnalytics) {
+      state.pendingOpenAnalytics = 0;
+      setAnalyticsActive(true);
+    } else {
+      nav.classList.toggle('t3lui-ta-nav-active', state.analyticsActive);
+    }
+  }
+
+  // ==========================================================================
   // 9. Main Data & Render Loop
   // ==========================================================================
 
@@ -1443,6 +2815,8 @@
     renderTelemetryPill();
     quotaPopover.refreshIfOpen();
     telemetryPopover.refreshIfOpen();
+    syncSettingsAnalyticsMount();
+    renderAnalyticsForecastOnly();
   }
 
   async function refreshAllData() {
@@ -1530,6 +2904,9 @@
         if (config.modules?.telemetryPill !== false && !document.getElementById(TELEMETRY_WRAP_ID)) {
           renderTelemetryPill();
         }
+        if (config.modules?.tokenAnalytics !== false) {
+          syncSettingsAnalyticsMount();
+        }
       }
     }
   }, 500);
@@ -1542,9 +2919,13 @@
   cleanups.push(() => {
     clearInterval(fastTimer);
     clearInterval(dataTimer);
+    if (resumeCleanupTimer) clearTimeout(resumeCleanupTimer);
     document.getElementById(SIDEBAR_WRAP_ID)?.remove();
     document.getElementById(HEADER_PILL_ID)?.remove();
     document.getElementById(TELEMETRY_WRAP_ID)?.remove();
+    document.getElementById(TA_NAV_SECTION_ID)?.remove();
+    document.getElementById(TA_PANEL_ID)?.remove();
+    document.getElementById(TA_TOOLTIP_ID)?.remove();
     document.getElementById(STYLE_ID)?.remove();
   });
 
@@ -1556,7 +2937,9 @@
     activeModel: state.activeModel,
     quotaAccountCount: state.accounts.length,
     primaryAccount: state.primaryAccount?.displayName || null,
-    hasTelemetry: Boolean(getMergedTelemetry())
+    hasTelemetry: Boolean(getMergedTelemetry()),
+    hasAnalyticsNav: Boolean(document.getElementById(TA_NAV_BTN_ID)),
+    analyticsActive: state.analyticsActive
   });
 
   window.__t3LocalUiTeardown = () => {

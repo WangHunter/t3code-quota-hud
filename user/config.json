@@ -5,6 +5,7 @@
     "quotaBar": true,
     "headerPoolPill": true,
     "telemetryPill": true,
+    "tokenAnalytics": true,
     "shortcutAutoHeal": true,
     "cdpAutoRelaunch": true
   },
@@ -21,5 +22,11 @@
     "pollIntervalMs": 2000,
     "showContextRing": true,
     "showInDraft": false
+  },
+  "analytics": {
+    "currency": "USD",
+    "usdToCnyRate": 7.25,
+    "defaultRangeDays": 30,
+    "defaultMetric": "cost"
   }
 }
