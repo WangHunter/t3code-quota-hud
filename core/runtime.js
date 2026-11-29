@@ -231,8 +231,8 @@
         barsCardDesc: '支持 14 天 / 30 天 / 按月切换；悬停查看明细，点击日期柱可联动筛选',
         hourlyCardTitle: '24 小时编码分布',
         hourlyCardDesc: '洞察个人高频开发时段与夜间编码比例',
-        blocksCardTitle: '5 小时用量窗口',
-        blocksCardDesc: '按各 Agent 的本地请求记录划分。订阅重置时间见额度卡片。',
+        blocksCardTitle: '当前 5 小时窗口',
+        blocksCardDesc: '有进行中的请求窗口时显示本地用量，其余订阅显示剩余额度和重置时间。',
         modeHeatmap: '贡献网格',
         modeBars: '每日趋势',
         modeHourly: '24h 热力',
@@ -260,6 +260,11 @@
         streakActive: (a, b) => `活跃 ${a}/${b} 天`,
         streakPeak: (d) => `峰值 ${d}`,
         blocksEmpty: '当前筛选下没有进行中的窗口',
+        blockQuota: '订阅额度',
+        blockNoLocalUsage: '暂无进行中的本地用量窗口',
+        blockQuotaReset: (time) => `${time} 重置`,
+        blockQuotaResetUnknown: '未返回重置时间',
+        blockQuotaResetPending: '等待额度更新',
         blockHistory: '近 14 天历史窗口',
         blockCost: 'API 等效费用',
         blockCostPartial: 'API 等效费用',
@@ -491,8 +496,8 @@
         barsCardDesc: 'Switch 14d / 30d / Monthly; click a day bar to cross-filter',
         hourlyCardTitle: '24-Hour Coding Distribution',
         hourlyCardDesc: 'Hourly activity distribution and late-night share',
-        blocksCardTitle: '5-Hour Usage Windows',
-        blocksCardDesc: 'Grouped by agent from local request logs. See the quota card for subscription resets.',
+        blocksCardTitle: 'Current 5-Hour Windows',
+        blocksCardDesc: 'Shows active local usage and the remaining quota and reset time for other subscriptions.',
         modeHeatmap: 'Heatmap',
         modeBars: 'Daily Bars',
         modeHourly: '24h Heat',
@@ -520,6 +525,11 @@
         streakActive: (a, b) => `${a}/${b} active days`,
         streakPeak: (d) => `Peak ${d}`,
         blocksEmpty: 'No active windows for this selection',
+        blockQuota: 'Subscription quota',
+        blockNoLocalUsage: 'No active local usage window',
+        blockQuotaReset: (time) => `Resets ${time}`,
+        blockQuotaResetUnknown: 'Reset time unavailable',
+        blockQuotaResetPending: 'Waiting for quota update',
         blockHistory: 'Past windows · Last 14 days',
         blockCost: 'API-equivalent cost',
         blockCostPartial: 'API-equivalent cost',
@@ -2658,7 +2668,7 @@
     });
 
     panel.querySelector('#t3lui-ta-block-history')?.addEventListener('toggle', (e) => {
-      if (e.target.open) renderRequestBlocks(panel, cachedTaVm?.blocks);
+      if (e.target.open && cachedTaVm) renderRequestBlocks(panel, cachedTaVm.requestWindows);
     });
 
     panel.querySelector('[data-ta-tab="requests"]')?.addEventListener('click', (e) => {
@@ -2770,7 +2780,10 @@
     const provSel = panel.querySelector('#t3lui-ta-provider-sel');
     if (provSel) {
       const counts = state.analyticsPayload?.sources?.providerCounts || {};
-      const known = ['antigravity', 'codex', 'claude', 'grok', 'pi'].filter((p) => (counts[p] || 0) > 0 || ui.provider === p);
+      const known = ['antigravity', 'codex', 'claude', 'grok', 'pi'].filter((p) =>
+        (counts[p] || 0) > 0 || ui.provider === p ||
+        state.accounts.some((account) => account.driver === p && account.windows.some(({ span }) => span === '5h'))
+      );
       if (known.length > 0) {
         const labels = { antigravity: 'Antigravity', codex: 'Codex', claude: 'Claude', grok: 'Grok', pi: 'Pi' };
         const expectedHtml = [`<option value="all">${esc(t().ta.providerAll)}</option>`]
@@ -2883,8 +2896,17 @@
     if (!state.analyticsActive || !state.analyticsPayload || !A || !state.taUi) return;
     const box = document.getElementById('t3lui-ta-kpi-forecast');
     if (!box) return;
+    const previousQuotaOnly = cachedTaVm?.requestWindows.quotaOnly;
     cachedTaVm = A.computeAnalyticsViewModel(state.analyticsPayload, state.taUi, state.accounts, { zh: isZh() });
     box.outerHTML = renderForecastCardHtml(cachedTaVm, t().ta);
+    if (state.taUi.activeTab === 'requests' &&
+        JSON.stringify(previousQuotaOnly) !== JSON.stringify(cachedTaVm.requestWindows.quotaOnly)) {
+      const panel = document.getElementById(TA_PANEL_ID);
+      if (panel) {
+        syncAnalyticsSwitchers(panel, state.taUi);
+        renderRequestBlocks(panel, cachedTaVm.requestWindows);
+      }
+    }
   }
 
   function renderAnalyticsExplorerOnly() {
@@ -3239,25 +3261,24 @@
     return `<span class="t3lui-ta-delta" data-dir="${dir}" data-tone="${tone}">${arrow}${sign}${numStr}${suffix}</span>`;
   }
 
-  function renderRequestBlocks(panel, blocks = []) {
+  function renderRequestBlocks(panel, { active, ended, quotaOnly }) {
     const current = panel.querySelector('#t3lui-ta-req-blocks');
     const history = panel.querySelector('#t3lui-ta-block-history');
     if (!current || !history) return;
 
-    const ta = t().ta;
+    const tr = t();
+    const ta = tr.ta;
     const nowMs = Date.now();
-    lastBlockRenderMinute = Math.floor(nowMs / 60_000);
-    const liveBlocks = blocks.filter((block) => block.startMs <= nowMs && nowMs < block.endMs);
-    const endedBlocks = blocks.filter((block) => block.endMs <= nowMs);
     const locale = isZh() ? 'zh-CN' : 'en-GB';
     const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     const date = new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' });
-    const renderGrid = (items, live) => `<div class="t3lui-ta-blocks-grid">${items.map((block) => {
+    const renderGrid = (cards) => `<div class="t3lui-ta-blocks-grid">${cards.join('')}</div>`;
+    const renderBlock = (block, live) => {
       const startDate = date.format(block.startMs);
       const endDate = date.format(block.endMs);
       const span = `${startDate} ${time.format(block.startMs)} – ${startDate === endDate ? '' : `${endDate} `}${time.format(block.endMs)}`;
       const status = live ? `${ta.blockActive} · ${ta.blockRemain(Q.formatCompactCountdown(block.endMs, nowMs))}` : ta.blockDone;
-      const elapsed = Math.floor((nowMs - block.startMs) / (block.endMs - block.startMs) * 100);
+      const elapsed = Math.min(100, Math.floor((nowMs - block.startMs) / (block.endMs - block.startMs) * 100));
       const cacheRate = A.calcCacheRate(block);
       const tokens = A.getTotalTokens(block);
       const missingPrices = Number(block.unpriced || 0);
@@ -3283,18 +3304,39 @@
         </div>
         ${models ? `<div class="t3lui-ta-sess-meta">${models}</div>` : ''}
       </div>`;
-    }).join('')}</div>`;
+    };
+    const poolNames = { gemini: 'Gemini', '3p': 'Claude / GPT', claude: 'Claude', gpt: 'GPT', argon: 'Argon' };
+    const quotaCards = quotaOnly.map(({ name, windows }) => `<div class="t3lui-ta-block-card">
+      <div class="t3lui-ta-block-line">
+        <strong class="t3lui-ta-block-provider">${esc(name)}</strong>
+        <span class="t3lui-ta-kpi-badge" data-level="muted">${esc(ta.blockQuota)}</span>
+      </div>
+      ${windows.map((window) => {
+        const reset = window.resetMs > nowMs
+          ? ta.blockQuotaReset(`${date.format(window.resetMs)} ${time.format(window.resetMs)}`)
+          : window.resetMs ? ta.blockQuotaResetPending : ta.blockQuotaResetUnknown;
+        const pct = Number(window.remainingPctExact ?? window.remainingPct);
+        const remaining = tr.quotaRemaining(pct.toFixed(1));
+        const label = windows.length > 1 ? poolNames[window.pool] || window.label : '';
+        return `<div class="t3lui-ta-block-line">
+          <span>${esc(label ? `${label} · ${remaining}` : remaining)}</span>
+          <span class="t3lui-ta-block-time">${esc(reset)}</span>
+        </div>`;
+      }).join('')}
+      <div class="t3lui-ta-block-time">${esc(ta.blockNoLocalUsage)}</div>
+    </div>`);
 
-    const liveHtml = liveBlocks.length ? renderGrid(liveBlocks, true) : `<div class="t3lui-ta-sub">${esc(ta.blocksEmpty)}</div>`;
+    const currentCards = [...active.map((block) => renderBlock(block, true)), ...quotaCards];
+    const liveHtml = currentCards.length ? renderGrid(currentCards) : `<div class="t3lui-ta-sub">${esc(ta.blocksEmpty)}</div>`;
     if (current.innerHTML !== liveHtml) current.innerHTML = liveHtml;
-    history.hidden = endedBlocks.length === 0;
+    history.hidden = ended.length === 0;
     const historyCount = history.querySelector('[data-history-count]');
-    historyCount.textContent = endedBlocks.length.toLocaleString();
+    historyCount.textContent = ended.length.toLocaleString();
     const historyBody = history.querySelector('[data-history-blocks]');
-    const historyHtml = history.open && endedBlocks.length ? renderGrid(endedBlocks, false) : '';
+    const historyHtml = history.open && ended.length ? renderGrid(ended.map((block) => renderBlock(block, false))) : '';
     if (historyBody.innerHTML !== historyHtml) historyBody.innerHTML = historyHtml;
 
-    const blockMap = new Map(blocks.map((b) => [b.id, b]));
+    const blockMap = new Map([...active, ...ended].map((b) => [b.id, b]));
     for (const rootEl of [current, historyBody]) {
       rootEl.querySelectorAll('.t3lui-ta-block-cost[data-blk-id]').forEach((el) => {
         el.onmouseenter = () => {
@@ -3901,7 +3943,8 @@
       });
     }
 
-    renderRequestBlocks(panel, vm.blocks);
+    renderRequestBlocks(panel, vm.requestWindows);
+    lastBlockRenderMinute = Math.floor(Date.now() / 60_000);
 
     // 4C. Requests Tab: 24h Distribution Bars
     const reqHourly = panel.querySelector('#t3lui-ta-req-hourly');

@@ -555,6 +555,34 @@ test('half-year fixed heatmap, day vitality, streaks, and cross-range date filte
   assert.equal(mx.grid.length, 7);
 });
 
+test('request windows include subscriptions without a current local usage block', () => {
+  const nowMs = new Date(2026, 10, 29, 16).getTime();
+  const hour = 3_600_000;
+  const date = toLocalDateStr(nowMs);
+  const blocks = [
+    { id: 'ag-live', provider: 'antigravity', date, startMs: nowMs - hour, endMs: nowMs + 4 * hour },
+    { id: 'codex-ended', provider: 'codex', date, startMs: nowMs - 6 * hour, endMs: nowMs - hour }
+  ];
+  const codexWindow = { id: 'codex-5h', span: '5h', remainingPctExact: 100, resetMs: nowMs + 2 * hour };
+  const liveAccounts = [
+    { id: 'ag', displayName: 'Antigravity', driver: 'antigravity', windows: [{ ...codexWindow, id: 'ag-5h' }] },
+    { id: 'codex', displayName: 'ChatGPT - Personal', driver: 'codex', windows: [
+      codexWindow, { id: 'codex-weekly', span: 'weekly', remainingPctExact: 72 }
+    ] }
+  ];
+  const ui = createDefaultAnalyticsState();
+  const view = (state, clock = nowMs) => computeAnalyticsViewModel({ blocks }, state, liveAccounts, { nowMs: clock }).requestWindows;
+
+  const all = view(ui);
+  assert.deepEqual(all.active, [blocks[0]]);
+  assert.deepEqual(all.ended, [blocks[1]]);
+  assert.deepEqual(all.quotaOnly, [{ name: 'ChatGPT - Personal', windows: [codexWindow] }]);
+  assert.deepEqual(view({ ...ui, provider: 'codex' }).quotaOnly, all.quotaOnly);
+  assert.deepEqual(view({ ...ui, provider: 'antigravity' }).quotaOnly, []);
+  assert.deepEqual(view({ ...ui, filters: { date: '2026-11-28' } }).quotaOnly, []);
+  assert.deepEqual(view(ui, nowMs + 4 * hour).quotaOnly.map(({ name }) => name), ['Antigravity', 'ChatGPT - Personal']);
+});
+
 test('buildFiveHourBlocks splits provider calls into 5-hour rolling blocks', () => {
   const base = new Date(2026, 10, 29, 9, 15, 0).getTime();
   const events = [

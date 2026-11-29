@@ -1524,6 +1524,21 @@ export function computeAnalyticsViewModel(payload, uiState, liveAccounts = [], {
     if (f.date && b.date !== f.date) return false;
     return true;
   });
+  const activeBlocks = blocks.filter(({ startMs, endMs }) => startMs <= nowMs && nowMs < endMs);
+  const activeProviders = new Set(activeBlocks.map(({ provider }) => provider));
+  const requestWindows = {
+    active: activeBlocks,
+    ended: blocks.filter(({ endMs }) => endMs <= nowMs),
+    quotaOnly: Array.isArray(liveAccounts) && (!f.date || f.date === todayStr)
+      ? liveAccounts
+          .flatMap((account) => {
+            if (!Array.isArray(account?.windows) || activeProviders.has(account.driver)) return [];
+            if (uiState.provider && uiState.provider !== 'all' && account.driver !== uiState.provider) return [];
+            const windows = account.windows.filter((window) => window?.span === '5h');
+            return windows.length ? [{ name: account.displayName || account.driver, windows }] : [];
+          })
+      : []
+  };
 
   const sessionsPagination = paginateItems(filteredSessions, uiState.sessionsPage || 1, uiState.sessionsPageSize || 10);
   const sessionTokenList = filteredSessions.map((s) => getTotalTokens(s));
@@ -1584,6 +1599,7 @@ export function computeAnalyticsViewModel(payload, uiState, liveAccounts = [], {
     sessions: filteredSessions,
     sessionsPagination,
     blocks,
+    requestWindows,
     forecasts
   };
   vm.insights = computeDiagnosticInsights(vm, uiState, zh);
