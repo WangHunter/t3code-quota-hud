@@ -109,6 +109,60 @@ export function levelOfRemaining(pct, warnThreshold = 25, critThreshold = 10) {
   return 'ok';
 }
 
+export function getWindowDurationMs(win) {
+  const mins = Number(win?.windowDurationMins);
+  if (Number.isFinite(mins) && mins > 0) return mins * 60_000;
+  if (win?.span === '5h') return 5 * 3_600_000;
+  if (win?.span === 'weekly') return 7 * 24 * 3_600_000;
+  if (win?.span === 'daily') return 24 * 3_600_000;
+  return null;
+}
+
+/**
+ * Compare remaining quota percentage against remaining time percentage in the window.
+ * Positive delta means remaining quota exceeds linear time pace (under pace / headroom left).
+ * Negative delta means quota is being burned faster than uniform time progress (over pace).
+ */
+export function computeWindowPace(win, nowMs = Date.now()) {
+  if (!win || typeof win !== 'object') return null;
+  const remExact = Number.isFinite(win.remainingPctExact)
+    ? clampPct(win.remainingPctExact)
+    : Number.isFinite(win.remainingPct)
+      ? clampPct(win.remainingPct)
+      : null;
+  if (remExact === null) return null;
+
+  const resetMs = Number.isFinite(win.resetMs) ? win.resetMs : parseResetMs(win.resetsAt);
+  const durationMs = getWindowDurationMs(win);
+  if (!Number.isFinite(resetMs) || !Number.isFinite(durationMs) || durationMs <= 0 || resetMs <= nowMs) {
+    return null;
+  }
+
+  const timeRemainingPct = clampPct(((resetMs - nowMs) / durationMs) * 100);
+  if (timeRemainingPct === null) return null;
+
+  const delta = Math.round((remExact - timeRemainingPct) * 10) / 10;
+  let status = 'even';
+  let severity = 'normal';
+  if (!(remExact >= 99.5 && timeRemainingPct >= 95)) {
+    if (delta > 5) {
+      status = 'under';
+    } else if (delta < -5) {
+      status = 'over';
+      severity = delta < -15 ? 'high' : 'warn';
+    }
+  }
+
+  return {
+    status,
+    severity,
+    delta,
+    timeRemainingPct,
+    timeRemainingPctRound: Math.round(timeRemainingPct),
+    showMarker: timeRemainingPct >= 2 && timeRemainingPct <= 98
+  };
+}
+
 export function formatResetCountdown(resetMs, nowMs = Date.now(), isZh = true) {
   if (typeof resetMs !== 'number' || !Number.isFinite(resetMs) || resetMs <= 0) return '';
   const diffSec = Math.max(0, Math.floor((resetMs - nowMs) / 1000));
@@ -311,8 +365,10 @@ export function extractAccountDisplayBuckets(account, activeModel = '') {
           poolKey: targetPool,
           poolLabel: poolNameMap[targetPool] || targetPool.toUpperCase(),
           remainingPct: lowest.remainingPct,
+          remainingPctExact: lowest.remainingPctExact,
           resetMs: lowest.resetMs,
           span: lowest.span,
+          windowDurationMins: lowest.windowDurationMins,
           windows: poolWindows
         };
       }

@@ -71,14 +71,23 @@ test('Windows shortcut CDP argument add/remove is idempotent and lossless', () =
 
 test('buildInjectionBundle emits syntactically valid browser JS', () => {
   const bundle = buildInjectionBundle('http://127.0.0.1:45678', 'test-token-123');
-  assert.ok(bundle.version.startsWith('0.3.0-'));
+  assert.ok(bundle.version.startsWith('0.3.1-'));
   assert.ok(bundle.script.includes('__T3LUI_BOOT__'));
   assert.ok(bundle.script.includes('__T3LUI_QUOTA_LOGIC__'));
+  assert.ok(bundle.script.includes('computeWindowPace'));
+  assert.ok(bundle.script.includes('t3lui-qb-pace-tick'));
   assert.ok(bundle.script.includes('__T3LUI_ANALYTICS_LOGIC__'));
+  assert.ok(bundle.script.includes('paginateItems'));
+  assert.ok(bundle.script.includes('computeDayVitality'));
+  assert.ok(bundle.script.includes('computeSessionShapeHistogram'));
+  assert.ok(bundle.script.includes('computeContextAnalytics'));
+  assert.ok(bundle.script.includes('t3lui-ta-metric-help'));
+  assert.ok(bundle.script.includes('全部 Agent'));
   assert.ok(bundle.script.includes('#t3lui-sidebar-quota'));
   assert.ok(bundle.script.includes('t3lui-token-nav-btn'));
   assert.ok(bundle.script.includes('t3lui-token-analytics-panel'));
   assert.ok(bundle.script.includes('__t3LocalUiTeardown'));
+  assert.ok(!bundle.script.includes('data-t3lui-act="usage"'));
   // Parse syntax via Function constructor (does not execute)
   assert.doesNotThrow(() => new Function(bundle.script));
 });
@@ -222,4 +231,15 @@ test('evaluateColdStartRelaunchDecision enforces startup window, WAL write, and 
     evaluateColdStartRelaunchDecision(baseProc, { nowMs: now, lastRelaunchAtMs: now - 10000 }).reason,
     'cooldown-guard'
   );
+});
+
+test('theme.css and runtime.js enforce design-taste visual rules (no violet/lavender, focus-visible, reduced-motion)', () => {
+  const themeCss = fs.readFileSync(new URL('../core/theme.css', import.meta.url), 'utf8');
+  const runtimeJs = fs.readFileSync(new URL('../core/runtime.js', import.meta.url), 'utf8');
+  assert.ok(!themeCss.toLowerCase().includes('#a855f7'));
+  assert.ok(!themeCss.toLowerCase().includes('#818cf8'));
+  assert.ok(!runtimeJs.toLowerCase().includes('#a855f7'));
+  assert.ok(!runtimeJs.toLowerCase().includes('#818cf8'));
+  assert.ok(themeCss.includes(':focus-visible'));
+  assert.ok(themeCss.includes('prefers-reduced-motion: reduce'));
 });

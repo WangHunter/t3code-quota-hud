@@ -34,6 +34,7 @@
 
   let state = {
     threadId: null,
+    lastEnvId: null,
     accounts: [],
     fallbackAccounts: [],
     lastFallbackFetchAt: 0,
@@ -117,6 +118,9 @@
       localExtGroup: '本地扩展',
       tokenNavTitle: 'Token 统计',
       noQuota: '等待读取订阅额度…',
+      paceOver: (rem, timeRem) => `消耗偏快：剩余 ${rem}%，低于窗口剩余时间 ${timeRem}%（竖线为匀速基准位）`,
+      paceEven: (rem, timeRem) => `进度均衡：剩余 ${rem}%，与窗口剩余时间 ${timeRem}% 基本一致`,
+      paceUnder: (rem, timeRem) => `消耗偏慢：剩余 ${rem}%，高于窗口剩余时间 ${timeRem}%（余量充足）`,
       telemetryLabel: '对话统计',
       currentTurn: '当前轮次',
       turnMeta: (t, s, sec) => `第${t}轮 · 共${s}步${sec !== null ? ` · 耗时${sec}` : ''}`,
@@ -147,35 +151,127 @@
         metricWeighted: '加权',
         metricBillable: '净新',
         metricCalls: '调用',
+        metricGuideTitle: '统计口径说明',
+        metricHints: {
+          cost: '采用用量记录中的金额，或按模型 API 单价折算。订阅和中转的实际扣费以各自账单为准。',
+          total: '全部 Token 总和 = 新输入 + 缓存读 + 缓存写 + 输出',
+          weighted: '加权等效 Token = 新输入×1 + 缓存写×1.25 + 缓存读×0.1 + 输出×5（按真实算力与计费权重折算，避免低价缓存读虚高占比）',
+          billable: '净新 Token = 新输入 + 缓存写 + 输出（不含缓存读，衡量实际新处理与生成的 Token 量）',
+          calls: '模型推理调用总次数'
+        },
         range1: '今日',
         range7: '7天',
         range30: '30天',
         range90: '90天',
         range365: '全部',
-        providerAll: '全部引擎',
+        providerAll: '全部 Agent',
         refreshBtn: '刷新',
         refreshTitle: '点击增量同步；按住 Shift 点击强制全量重算',
         exportJson: '导出 JSON',
         exportCsv: '导出 CSV',
+        copySummary: '复制摘要',
+        copied: '已复制',
         filtersLbl: '联动筛选：',
         filtersEmpty: '暂无筛选（点击热力图日期、模型、配额池、场景或项目即可全页联动过滤）',
         clearFilters: '清除全部',
+        tabOverview: '概览',
+        tabRequests: '请求',
+        tabSessions: '会话',
+        tabContext: '上下文',
+        kpiSessionCount: '会话数',
         kpiCost: 'API 等效费用',
-        kpiTokens: 'Token 总消耗',
-        kpiCache: 'Prompt 缓存效率',
+        kpiTokens: 'TOKEN',
+        kpiCache: '缓存读取',
+        kpiActiveDur: '活跃时长',
         kpiSessions: '会话与调用规模',
         kpiPerf: '推理效率与思考占比',
         kpiForecast: '订阅额度与燃尽预测',
+        medianP90: (m, p) => `中位 ${m} · p90 ${p}`,
+        cacheHitRateSub: (pct) => `命中率 ${pct}`,
         avgDaily: '日均',
+        monthlyEst: (v) => `月估算 ${v}`,
+        blendedPer1M: (v) => `均价 ${v}/1M`,
+        perSessionAvg: (v) => `均会话 ${v}`,
         activeDays: (d) => `${d} 个活跃日`,
-        cacheSaved: (v) => `累计节省 ${v}`,
+        cacheSaved: (v) => `省 ${v}`,
         lowCacheTip: '缓存命中偏低，建议复用前缀上下文',
         unpriced: (n) => `${n} 次缺定价`,
+        providerSplitTitle: 'Agent 消耗占比',
+        providerAllChip: '全部',
+        projTopTitle: '项目消耗',
+        projTopDesc: '点击项目条即可全页联动筛选',
+        matrixTitle: '按时段',
+        matrixDesc: '星期 × 24 小时活跃热力分布',
+        topSessTitle: '最耗会话',
+        topSessDesc: '点击直达会话页展开详情',
+        topModeTokens: 'Token',
+        topModeCost: '费用',
+        topModeActive: '活跃',
+        shapeTitle: '会话形态',
+        shapeMsgs: '消息',
+        shapeDur: '时长',
+        shapeTools: '工具调用',
+        skillsTitle: '常用 SKILLS',
+        skillsEmpty: '这段时间没有调用 skill。',
+        toolsTitle: 'TOOL 使用',
+        toolsEmpty: '当前筛选区间暂无本地工具调用记录',
+        toolCatNames: { bash: '终端 / Bash', file: '文件读写', search: '搜索检索', agent: '规划 / 协作', other: '其他' },
+        ctxPeakKpi: '单次峰值上下文',
+        ctxMedianP90Kpi: '上下文中位 / P90',
+        ctxCacheHealthKpi: '缓存命中率',
+        ctxHeavyKpi: '重度上下文会话 (≥100K)',
+        ctxScaleDistTitle: '单次上下文规模分布',
+        ctxCacheDistTitle: '会话缓存命中率分布',
+        ctxHeaviestTitle: '最大上下文会话 Top 10',
+        ctxLowCacheTitle: '低缓存预警会话 (<80%)',
+        ctxNoLowCache: '当前筛选下暂无低于 80% 缓存率的会话',
         dailyTitle: '按日与时段活跃记录',
-        dailyDesc: '悬停查看详情；点击日期格子或柱条可全页联动筛选',
+        dailyDesc: '热力图固定展示近半年；悬停查看明细，点击日期可全页联动筛选',
+        barsCardTitle: '每日与月度消耗趋势',
+        barsCardDesc: '支持 14 天 / 30 天 / 按月切换；悬停查看明细，点击日期柱可联动筛选',
+        hourlyCardTitle: '24 小时编码分布',
+        hourlyCardDesc: '洞察个人高频开发时段与夜间编码比例',
+        blocksCardTitle: '5 小时用量窗口',
+        blocksCardDesc: '按各 Agent 的本地请求记录划分。订阅重置时间见额度卡片。',
         modeHeatmap: '贡献网格',
         modeBars: '每日趋势',
-        modeHourly: '24h 分布',
+        modeHourly: '24h 热力',
+        modeBlocks: '5h 用量窗口',
+        trend14d: '14天',
+        trend30d: '30天',
+        trendMonthly: '按月',
+        hourlyBars: '24h 柱图',
+        hourlyMatrix: '7×24 矩阵',
+        peakHourLbl: (h) => `峰值 ${h}:00`,
+        peakDayLbl: (d) => `最忙周${d}`,
+        nightShareLbl: (p) => `深夜(22-06) ${p}%`,
+        vitalityTitle: '所选日期活力值',
+        vitalityScoreLbl: '活力指数',
+        vitalityFilteredTag: '已筛选 ×',
+        vitalityTodayTag: '今日',
+        vitalityLatestTag: '最近活跃',
+        vitalityNoActivity: '当日无编码调用记录',
+        vitalityTiers: { idle: '休眠', light: '轻度', steady: '稳定', high: '高能', peak: '爆发' },
+        vitalityVsAvg: (pct) => (pct >= 0 ? `较近半年日均 +${pct}%` : `较近半年日均 ${pct}%`),
+        vitalityHours: (h) => `${h}h 跨度`,
+        vitalityTopModel: '主力模型',
+        streakCurrent: (d) => `当前连击 ${d} 天`,
+        streakLongest: (d) => `最长 ${d} 天`,
+        streakActive: (a, b) => `活跃 ${a}/${b} 天`,
+        streakPeak: (d) => `峰值 ${d}`,
+        blocksEmpty: '当前筛选下没有进行中的窗口',
+        blockHistory: '近 14 天历史窗口',
+        blockCost: 'API 等效费用',
+        blockCostPartial: 'API 等效费用',
+        blockCostUnknown: '未定价',
+        blockCostByModel: '按模型折算',
+        blockCostOtherModels: (n) => `其他 ${n} 个模型`,
+        blockCostFastNote: (n) => `含 ${n} 次快速模式 (Priority) 阶梯计费`,
+        blockCostNote: '按公开 API 标准费率折算；订阅或中转实际扣费以账单为准。',
+        blockCostUnpricedTip: '自定义路由/中转模型未内置官方单价（可在 T3 原生「用量 → 自定义模型价格」中设置单价或映射）',
+        blockActive: '进行中',
+        blockDone: '已结束',
+        blockRemain: (m) => `余 ${m}`,
         less: '少',
         more: '多',
         dowLabels: ['一', '二', '三', '四', '五', '六', '日'],
@@ -214,12 +310,22 @@
         colModel: '模型与场景',
         colCalls: '调用',
         colConsume: '费用与 Token 构成',
-        colPerf: '速率 / TTFT',
         colCache: '缓存率',
         colRecent: '最近活跃',
         subagentBadge: '子 Agent',
         expandChildren: (n) => `${n} 子轨迹`,
-        loadMore: (rem) => `显示更多（剩余 ${rem} 条）`,
+        pageInfo: (start, end, total, p, pages) => `第 ${start}–${end} 条，共 ${total} 条（第 ${p} / ${pages} 页）`,
+        prevPage: '上一页',
+        nextPage: '下一页',
+        detailJump: '跳转对话 ↗',
+        detailFilterProj: '筛选此项目',
+        detailCopyId: '复制会话 ID',
+        detailAvgCallCost: '均次费用',
+        detailSaved: '缓存节省',
+        detailActiveDays: '活跃天数',
+        detailDuration: '跨度',
+        detailModels: '模型分布',
+        detailScenarios: '场景标签',
         noData: '当前筛选条件下暂无本地统计数据',
         loadingMsg: '正在扫描并聚合本机日志与数据库…',
         forecastNone: '等待订阅配额读数…',
@@ -272,6 +378,9 @@
       localExtGroup: 'Local Extensions',
       tokenNavTitle: 'Token Analytics',
       noQuota: 'Waiting for quota data…',
+      paceOver: (rem, timeRem) => `Over pace: ${rem}% left vs ${timeRem}% of window left (line marks uniform pace)`,
+      paceEven: (rem, timeRem) => `On pace: ${rem}% left matches ${timeRem}% of window left`,
+      paceUnder: (rem, timeRem) => `Under pace: ${rem}% left vs ${timeRem}% of window left (headroom available)`,
       telemetryLabel: 'Thread statistics',
       currentTurn: 'Current Turn',
       turnMeta: (t, s, sec) => `Turn ${t} · ${s} step${s > 1 ? 's' : ''}${sec !== null ? ` · ${sec}` : ''}`,
@@ -302,35 +411,127 @@
         metricWeighted: 'Weighted',
         metricBillable: 'Net New',
         metricCalls: 'Calls',
+        metricGuideTitle: 'Metric Definitions',
+        metricHints: {
+          cost: 'API-equivalent cost calculated from local model pricing rates (including cache discounts & writes)',
+          total: 'Total Tokens = Uncached Input + Cache Read + Cache Write + Output',
+          weighted: 'Weighted Tokens = Input×1 + CacheWrite×1.25 + CacheRead×0.1 + Output×5 (weights real compute & billing impact, preventing cheap cache reads from skewing share)',
+          billable: 'Net New Tokens = Input + Cache Write + Output (excludes cache reads; measures newly processed & generated tokens)',
+          calls: 'Total model inference calls'
+        },
         range1: 'Today',
         range7: '7d',
         range30: '30d',
         range90: '90d',
         range365: 'All',
-        providerAll: 'All Providers',
+        providerAll: 'All Agents',
         refreshBtn: 'Refresh',
         refreshTitle: 'Click for incremental sync; Shift+Click to rebuild full index',
         exportJson: 'JSON',
         exportCsv: 'CSV',
+        copySummary: 'Copy Summary',
+        copied: 'Copied',
         filtersLbl: 'Active filters:',
         filtersEmpty: 'None (click a date cell, model, pool, scenario, or project to cross-filter)',
         clearFilters: 'Clear all',
-        kpiCost: 'API-Equivalent Value',
-        kpiTokens: 'Total Token Volume',
-        kpiCache: 'Prompt Cache Efficiency',
+        tabOverview: 'Overview',
+        tabRequests: 'Requests',
+        tabSessions: 'Sessions',
+        tabContext: 'Context',
+        kpiSessionCount: 'Sessions',
+        kpiCost: 'API-Equivalent Cost',
+        kpiTokens: 'TOKENS',
+        kpiCache: 'Cache Read',
+        kpiActiveDur: 'Active Time',
         kpiSessions: 'Sessions & Call Volume',
         kpiPerf: 'Throughput & Reasoning',
         kpiForecast: 'Quotas & Burn Forecast',
+        medianP90: (m, p) => `Med ${m} · p90 ${p}`,
+        cacheHitRateSub: (pct) => `Hit ${pct}`,
         avgDaily: 'Avg/day',
+        monthlyEst: (v) => `Est. ${v}/mo`,
+        blendedPer1M: (v) => `${v}/1M tok`,
+        perSessionAvg: (v) => `${v}/session`,
         activeDays: (d) => `${d} active days`,
         cacheSaved: (v) => `Saved ${v}`,
         lowCacheTip: 'Cache hit rate below 80%; check prefix stability',
         unpriced: (n) => `${n} unpriced`,
+        providerSplitTitle: 'Agent Share',
+        providerAllChip: 'All',
+        projTopTitle: 'Projects',
+        projTopDesc: 'Click any project bar to cross-filter',
+        matrixTitle: 'By Hour & Weekday',
+        matrixDesc: 'Mon–Sun × 24h activity heatmap',
+        topSessTitle: 'Top Sessions',
+        topSessDesc: 'Click a row to inspect in Sessions tab',
+        topModeTokens: 'Tokens',
+        topModeCost: 'Cost',
+        topModeActive: 'Active',
+        shapeTitle: 'Session Shape',
+        shapeMsgs: 'Messages',
+        shapeDur: 'Duration',
+        shapeTools: 'Tool Calls',
+        skillsTitle: 'Top Skills',
+        skillsEmpty: 'No skill invocations recorded in this range.',
+        toolsTitle: 'Tool Usage',
+        toolsEmpty: 'No tool calls recorded for the current filter.',
+        toolCatNames: { bash: 'Bash / Shell', file: 'Files', search: 'Search', agent: 'Plan / Agent', other: 'Other' },
+        ctxPeakKpi: 'Peak Context / Call',
+        ctxMedianP90Kpi: 'Context Median / P90',
+        ctxCacheHealthKpi: 'Cache Hit Rate',
+        ctxHeavyKpi: 'Heavy Context (≥100K)',
+        ctxScaleDistTitle: 'Prompt Context Scale Distribution',
+        ctxCacheDistTitle: 'Session Cache Hit Distribution',
+        ctxHeaviestTitle: 'Heaviest Context Sessions (Top 10)',
+        ctxLowCacheTitle: 'Low-Cache Warning Sessions (<80%)',
+        ctxNoLowCache: 'No sessions below 80% cache hit rate',
         dailyTitle: 'Activity Over Time',
-        dailyDesc: 'Hover for daily details; click any day cell or bar to cross-filter',
+        dailyDesc: 'Fixed 6-month heatmap; hover for details or click any day to cross-filter',
+        barsCardTitle: 'Daily & Monthly Trends',
+        barsCardDesc: 'Switch 14d / 30d / Monthly; click a day bar to cross-filter',
+        hourlyCardTitle: '24-Hour Coding Distribution',
+        hourlyCardDesc: 'Hourly activity distribution and late-night share',
+        blocksCardTitle: '5-Hour Usage Windows',
+        blocksCardDesc: 'Grouped by agent from local request logs. See the quota card for subscription resets.',
         modeHeatmap: 'Heatmap',
         modeBars: 'Daily Bars',
-        modeHourly: '24h Distribution',
+        modeHourly: '24h Heat',
+        modeBlocks: '5h Blocks',
+        trend14d: '14d',
+        trend30d: '30d',
+        trendMonthly: 'Monthly',
+        hourlyBars: '24h Bars',
+        hourlyMatrix: '7×24 Matrix',
+        peakHourLbl: (h) => `Peak ${h}:00`,
+        peakDayLbl: (d) => `Top ${d}`,
+        nightShareLbl: (p) => `Night(22-06) ${p}%`,
+        vitalityTitle: 'Selected Day Vitality',
+        vitalityScoreLbl: 'Vitality',
+        vitalityFilteredTag: 'Filtered ×',
+        vitalityTodayTag: 'Today',
+        vitalityLatestTag: 'Latest Active',
+        vitalityNoActivity: 'No calls recorded on this date',
+        vitalityTiers: { idle: 'Idle', light: 'Light', steady: 'Steady', high: 'High', peak: 'Peak' },
+        vitalityVsAvg: (pct) => (pct >= 0 ? `+${pct}% vs 6m avg` : `${pct}% vs 6m avg`),
+        vitalityHours: (h) => `${h}h span`,
+        vitalityTopModel: 'Top Model',
+        streakCurrent: (d) => `Current ${d}d streak`,
+        streakLongest: (d) => `Best ${d}d`,
+        streakActive: (a, b) => `${a}/${b} active days`,
+        streakPeak: (d) => `Peak ${d}`,
+        blocksEmpty: 'No active windows for this selection',
+        blockHistory: 'Past windows · Last 14 days',
+        blockCost: 'API-equivalent cost',
+        blockCostPartial: 'API-equivalent cost',
+        blockCostUnknown: 'Unpriced',
+        blockCostByModel: 'Cost by model',
+        blockCostOtherModels: (n) => `${n} other models`,
+        blockCostFastNote: (n) => `Includes ${n} fast (Priority) tiered call(s)`,
+        blockCostNote: 'Estimated from public API rates; actual subscription or relay billing applies.',
+        blockCostUnpricedTip: 'Custom relay/route model has no built-in public price (set overrides or aliases in T3 native Usage settings).',
+        blockActive: 'Live',
+        blockDone: 'Ended',
+        blockRemain: (m) => `${m} left`,
         less: 'Less',
         more: 'More',
         dowLabels: ['M', 'T', 'W', 'T', 'F', 'S', 'S'],
@@ -369,12 +570,22 @@
         colModel: 'Model & Scenario',
         colCalls: 'Calls',
         colConsume: 'Cost & Token Split',
-        colPerf: 'Speed / TTFT',
         colCache: 'Cache %',
         colRecent: 'Last Active',
         subagentBadge: 'Subagent',
         expandChildren: (n) => `${n} subtraces`,
-        loadMore: (rem) => `Load more (${rem} remaining)`,
+        pageInfo: (start, end, total, p, pages) => `${start}–${end} of ${total} (Page ${p}/${pages})`,
+        prevPage: 'Prev',
+        nextPage: 'Next',
+        detailJump: 'Open Thread ↗',
+        detailFilterProj: 'Filter Project',
+        detailCopyId: 'Copy ID',
+        detailAvgCallCost: 'Avg/Call',
+        detailSaved: 'Saved',
+        detailActiveDays: 'Active Days',
+        detailDuration: 'Span',
+        detailModels: 'Models',
+        detailScenarios: 'Scenarios',
         noData: 'No local analytics records match current filters',
         loadingMsg: 'Scanning and aggregating local logs & databases…',
         forecastNone: 'Waiting for subscription quota snapshot…',
@@ -622,6 +833,52 @@
     return ids?.length >= 2 ? ids[ids.length - 1] : null;
   }
 
+  function extractActiveEnvIdFromUrl() {
+    const { hash, pathname } = window.location;
+    const route = hash.startsWith('#/') ? hash.slice(1).split(/[?#]/, 1)[0] : pathname;
+    const ids = route.match(UUID_RE);
+    return ids?.length >= 2 ? ids[ids.length - 2] : ids?.length === 1 ? ids[0] : null;
+  }
+
+  function findConnectedEnvironmentId() {
+    if (state.lastEnvId) return state.lastEnvId;
+    const urlEnv = extractActiveEnvIdFromUrl();
+    if (urlEnv) return urlEnv;
+    try {
+      const reg = findAtomRegistry();
+      for (const [atom, node] of reg?.getNodes() ?? []) {
+        if (!String(atom?.label || '').startsWith('environment-presentations')) continue;
+        const presentations = node.value();
+        if (!(presentations instanceof Map)) continue;
+        for (const [id, env] of presentations) {
+          if (env?.connection?.phase === 'connected') return id;
+        }
+        for (const id of presentations.keys()) return id;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  function jumpToT3Thread(threadId) {
+    if (!threadId) return;
+    const envId = findConnectedEnvironmentId();
+    if (!envId) return;
+    setAnalyticsActive(false);
+    const targetPath = `/${encodeURIComponent(envId)}/${encodeURIComponent(threadId)}`;
+    if (window.location.hash.startsWith('#/')) {
+      window.location.hash = targetPath;
+      return;
+    }
+    try {
+      window.history.pushState({}, '', targetPath);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } catch {
+      // ignore
+    }
+  }
+
   function detectComposerModelHint() {
     const form = document.querySelector('[data-chat-composer-form="true"], [data-slot="composer-host"]');
     if (!form) return '';
@@ -808,6 +1065,38 @@
           : ''
       }
     </svg>`;
+  }
+
+  function formatPaceTooltip(pace, pctVal, tr) {
+    if (!pace) return '';
+    const remStr = Number.isFinite(Number(pctVal)) ? String(Math.round(Number(pctVal))) : '0';
+    const timeStr = String(pace.timeRemainingPctRound ?? Math.round(pace.timeRemainingPct || 0));
+    if (pace.status === 'over') return tr.paceOver(remStr, timeStr);
+    if (pace.status === 'under') return tr.paceUnder(remStr, timeStr);
+    return tr.paceEven(remStr, timeStr);
+  }
+
+  function renderPaceIconHtml(pace, pctVal, tr, size = 12) {
+    if (!pace) return '';
+    const titleText = formatPaceTooltip(pace, pctVal, tr);
+    let pathHtml = '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>';
+    if (pace.status === 'under') {
+      pathHtml = '<path d="M16 17h6v-6"/><path d="m22 17-8.5-8.5-5 5L2 7"/>';
+    } else if (pace.status === 'over') {
+      pathHtml = '<path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/>';
+    }
+    return `<span class="t3lui-qb-pace-icon" data-pace="${esc(pace.status)}" data-severity="${esc(pace.severity || 'normal')}" title="${esc(titleText)}" aria-label="${esc(titleText)}"><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${pathHtml}</svg></span>`;
+  }
+
+  function renderQuotaTrackHtml(pctVal, level, pace, ariaLabel = '', surfaceVar = '--t3lui-popover') {
+    const safePct = Number.isFinite(Number(pctVal)) ? Math.max(0, Math.min(100, Number(pctVal))) : 0;
+    const markerLeft = pace?.showMarker
+      ? `clamp(3px, ${pace.timeRemainingPct.toFixed(1)}%, calc(100% - 3px))`
+      : '';
+    return `<div class="t3lui-qb-track"${ariaLabel ? ` role="progressbar" aria-label="${esc(ariaLabel)}" aria-valuenow="${safePct}"` : ''}>
+      <div class="t3lui-qb-track-clip"><div class="t3lui-qb-fill" data-level="${level}" style="width:${safePct}%"></div></div>
+      ${pace?.showMarker ? `<span class="t3lui-qb-pace-tick" data-pace="${esc(pace.status)}" style="left:${markerLeft};--t3lui-tick-bg:var(${surfaceVar})" aria-hidden="true"></span>` : ''}
+    </div>`;
   }
 
   // ==========================================================================
@@ -1074,6 +1363,7 @@
       const name = names[pool] || tr.otherModels;
       const rows = windows.map((window) => {
         const pct = window.remainingPctExact.toFixed(1);
+        const pace = Q.computeWindowPace ? Q.computeWindowPace(window, now) : null;
         const level = Q.levelOfRemaining(window.remainingPctExact, warning, critical);
         const label = window.span === 'weekly' ? tr.weekly : window.span === '5h' ? tr.fiveHour : window.label;
         const reset = window.resetMs
@@ -1082,11 +1372,9 @@
         return `<div class="t3lui-model-window">
           <div class="t3lui-model-window-head">
             <span class="t3lui-qb-label">${esc(label)}</span>
-            <span class="t3lui-qb-pct" data-level="${level}">${esc(tr.quotaRemaining(pct))}</span>
+            <span class="t3lui-qb-pct" data-level="${level}">${esc(tr.quotaRemaining(pct))}${renderPaceIconHtml(pace, window.remainingPctExact, tr, 12.5)}</span>
           </div>
-          <div class="t3lui-qb-track" role="progressbar" aria-label="${esc(`${name} ${label}`)}" aria-valuenow="${pct}">
-            <div class="t3lui-qb-fill" data-level="${level}" style="width:${pct}%"></div>
-          </div>
+          ${renderQuotaTrackHtml(pct, level, pace, `${name} ${label}`, '--t3lui-popover')}
           ${reset ? `<div class="t3lui-model-reset">${esc(reset)}</div>` : ''}
         </div>`;
       }).join('');
@@ -1137,6 +1425,7 @@
                   : Q.orderQuotaWindows(acc.windows)
                       .map((w) => {
                         const lvl = Q.levelOfRemaining(w.remainingPct, warn, crit);
+                        const pace = Q.computeWindowPace ? Q.computeWindowPace(w) : null;
                         const resetStr = w.resetMs
                           ? `${Q.formatResetCountdown(w.resetMs, Date.now(), isZh())}${tr.resetSuffix}`
                           : '';
@@ -1148,8 +1437,8 @@
                               : w.label || w.id;
                         return `<div class="t3lui-pop-win">
                           <span class="t3lui-qb-label" title="${esc(winLabel)}">${esc(winLabel)}</span>
-                          <div class="t3lui-qb-track"><div class="t3lui-qb-fill" data-level="${lvl}" style="width:${w.remainingPct}%"></div></div>
-                          <span class="t3lui-qb-pct" data-level="${lvl}">${w.remainingPct}%</span>
+                          ${renderQuotaTrackHtml(w.remainingPct, lvl, pace, winLabel, '--t3lui-popover')}
+                          <span class="t3lui-qb-pct" data-level="${lvl}">${w.remainingPct}%${renderPaceIconHtml(pace, w.remainingPct, tr, 12.5)}</span>
                           ${resetStr ? `<span class="t3lui-pop-win-meta">${esc(resetStr)}</span>` : ''}
                         </div>`;
                       })
@@ -1212,7 +1501,6 @@
           <span class="t3lui-refresh-status" role="status">${esc(refreshMessage)}</span>
           <button class="t3lui-btn" data-t3lui-act="refresh" ${refreshing ? 'disabled' : ''}>${esc(refreshing ? tr.refreshing : tr.refresh)}</button>
           <button class="t3lui-btn" data-t3lui-act="analytics">${esc(tr.openAnalytics)}</button>
-          <button class="t3lui-btn" data-t3lui-act="usage">${esc(tr.openUsage)}</button>
         </div>
       </div>
     `;
@@ -1270,10 +1558,6 @@
       case 'analytics':
         quotaPopover.closeNow();
         openTokenAnalyticsPage();
-        break;
-      case 'usage':
-        quotaPopover.closeNow();
-        navigateToUsagePage();
         break;
     }
   });
@@ -1431,25 +1715,28 @@
     }
 
     // Default 'bar' style (matching Image 1)
+    const nowMs = Date.now();
     const rowsHtml = [];
     if (rowA) {
       const lbl = weekly ? tr.weekly : rowA.label || 'Limit';
-      rowsHtml.push(`<div class="t3lui-qb-row">
-        <span class="t3lui-qb-label" title="${esc(lbl)}">${esc(lbl)}</span>
-        <div class="t3lui-qb-track"><div class="t3lui-qb-fill" data-level="${lvlA}" style="width:${pctA}%"></div></div>
-        <span class="t3lui-qb-pct" data-level="${lvlA}">${pctA}%</span>
+      const paceA = Q.computeWindowPace ? Q.computeWindowPace(rowA, nowMs) : null;
+      const tipA = formatPaceTooltip(paceA, pctA, tr) || lbl;
+      rowsHtml.push(`<div class="t3lui-qb-row" title="${esc(tipA)}">
+        <span class="t3lui-qb-label">${esc(lbl)}</span>
+        ${renderQuotaTrackHtml(pctA, lvlA, paceA, '', '--t3lui-surface')}
+        <span class="t3lui-qb-pct" data-level="${lvlA}">${pctA}%${renderPaceIconHtml(paceA, pctA, tr, 11)}</span>
       </div>`);
     }
     if (rowB) {
       const lbl = fiveHour ? tr.fiveHour : rowB.label || 'Short';
-      rowsHtml.push(`<div class="t3lui-qb-row">
-        <span class="t3lui-qb-label" title="${esc(lbl)}">${esc(lbl)}</span>
-        <div class="t3lui-qb-track"><div class="t3lui-qb-fill" data-level="${lvlB}" style="width:${pctB}%"></div></div>
-        <span class="t3lui-qb-pct" data-level="${lvlB}">${pctB}%</span>
+      const paceB = Q.computeWindowPace ? Q.computeWindowPace(rowB, nowMs) : null;
+      const tipB = formatPaceTooltip(paceB, pctB, tr) || lbl;
+      rowsHtml.push(`<div class="t3lui-qb-row" title="${esc(tipB)}">
+        <span class="t3lui-qb-label">${esc(lbl)}</span>
+        ${renderQuotaTrackHtml(pctB, lvlB, paceB, '', '--t3lui-surface')}
+        <span class="t3lui-qb-pct" data-level="${lvlB}">${pctB}%${renderPaceIconHtml(paceB, pctB, tr, 11)}</span>
       </div>`);
     }
-
-    const nowMs = Date.now();
     const show5h = Boolean(config.quota?.show5hReset) || (pctB !== null && pctB <= warn);
     const resetParts = [];
     if (rowA?.resetMs) {
@@ -1500,13 +1787,17 @@
       header.appendChild(pill);
     }
 
+    const tr = t();
     const warn = config.quota?.warnThresholdPct ?? 25;
     const crit = config.quota?.critThresholdPct ?? 10;
     const lvl = Q.levelOfRemaining(independentPool.remainingPct, warn, crit);
+    const pace = Q.computeWindowPace ? Q.computeWindowPace(independentPool) : null;
+    pill.title = formatPaceTooltip(pace, independentPool.remainingPctExact ?? independentPool.remainingPct, tr) || independentPool.poolLabel;
     pill.innerHTML = `
       <span class="t3lui-qb-dot" data-level="${lvl}"></span>
       <span>${esc(independentPool.poolLabel)}</span>
       <span class="t3lui-pill-pct" data-level="${lvl}">${independentPool.remainingPct}%</span>
+      ${renderPaceIconHtml(pace, independentPool.remainingPctExact ?? independentPool.remainingPct, tr, 11.5)}
     `;
   }
 
@@ -1741,6 +2032,7 @@
   // ==========================================================================
 
   let cachedTaVm = null;
+  let lastBlockRenderMinute = -1;
   let lastTaLang = '';
 
   function ensureTaTooltip() {
@@ -1885,12 +2177,20 @@
     panel.innerHTML = `
       <div class="t3lui-ta-wrap">
         <div class="t3lui-ta-hdr">
-          <div>
-            <div class="t3lui-ta-title-row">
-              <h1 class="t3lui-ta-h1">${esc(ta.title)}</h1>
-              <span id="t3lui-ta-header-badge" class="t3lui-ta-pill-meta">${esc(ta.syncIdle)}</span>
+          <div class="t3lui-ta-hdr-top">
+            <div>
+              <div class="t3lui-ta-title-row">
+                <h1 class="t3lui-ta-h1">${esc(ta.title)}</h1>
+                <span id="t3lui-ta-header-badge" class="t3lui-ta-pill-meta">${esc(ta.syncIdle)}</span>
+              </div>
+              <p class="t3lui-ta-sub">${esc(ta.subtitle)}</p>
             </div>
-            <p class="t3lui-ta-sub">${esc(ta.subtitle)}</p>
+            <div class="t3lui-ta-hdr-actions">
+              <button type="button" id="t3lui-ta-refresh-btn" class="t3lui-ta-action-btn" title="${esc(ta.refreshTitle)}">${esc(ta.refreshBtn)}</button>
+              <button type="button" id="t3lui-ta-copy-md" class="t3lui-ta-action-btn">${esc(ta.copySummary)}</button>
+              <button type="button" id="t3lui-ta-exp-json" class="t3lui-ta-action-btn">${esc(ta.exportJson)}</button>
+              <button type="button" id="t3lui-ta-exp-csv" class="t3lui-ta-action-btn">${esc(ta.exportCsv)}</button>
+            </div>
           </div>
           <div class="t3lui-ta-controls">
             <div class="t3lui-ta-seg" id="t3lui-ta-currency-sw">
@@ -1898,11 +2198,12 @@
               <button type="button" class="t3lui-ta-seg-btn ${ui.currency === 'CNY' ? 'is-active' : ''}" data-cur="CNY">¥ CNY</button>
             </div>
             <div class="t3lui-ta-seg" id="t3lui-ta-metric-sw">
-              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'cost' ? 'is-active' : ''}" data-m="cost">${esc(ta.metricCost)}</button>
-              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'total' ? 'is-active' : ''}" data-m="total">${esc(ta.metricTotal)}</button>
-              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'weighted' ? 'is-active' : ''}" data-m="weighted">${esc(ta.metricWeighted)}</button>
-              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'billable' ? 'is-active' : ''}" data-m="billable">${esc(ta.metricBillable)}</button>
-              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'calls' ? 'is-active' : ''}" data-m="calls">${esc(ta.metricCalls)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'cost' ? 'is-active' : ''}" data-m="cost" title="${esc(ta.metricHints.cost)}">${esc(ta.metricCost)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'total' ? 'is-active' : ''}" data-m="total" title="${esc(ta.metricHints.total)}">${esc(ta.metricTotal)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'weighted' ? 'is-active' : ''}" data-m="weighted" title="${esc(ta.metricHints.weighted)}">${esc(ta.metricWeighted)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'billable' ? 'is-active' : ''}" data-m="billable" title="${esc(ta.metricHints.billable)}">${esc(ta.metricBillable)}</button>
+              <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'calls' ? 'is-active' : ''}" data-m="calls" title="${esc(ta.metricHints.calls)}">${esc(ta.metricCalls)}</button>
+              <button type="button" id="t3lui-ta-metric-help" class="t3lui-ta-help-dot" aria-label="${esc(ta.metricGuideTitle)}">?</button>
             </div>
             <div class="t3lui-ta-seg" id="t3lui-ta-range-sw">
               <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 1 ? 'is-active' : ''}" data-r="1">${esc(ta.range1)}</button>
@@ -1917,33 +2218,39 @@
               <option value="codex">Codex</option>
               <option value="claude">Claude</option>
             </select>
-            <button type="button" id="t3lui-ta-refresh-btn" class="t3lui-ta-action-btn" title="${esc(ta.refreshTitle)}">${esc(ta.refreshBtn)}</button>
-            <button type="button" id="t3lui-ta-exp-json" class="t3lui-ta-action-btn">${esc(ta.exportJson)}</button>
-            <button type="button" id="t3lui-ta-exp-csv" class="t3lui-ta-action-btn">${esc(ta.exportCsv)}</button>
           </div>
         </div>
 
-        <div class="t3lui-ta-filters-bar">
-          <span class="t3lui-ta-filters-lbl">${esc(ta.filtersLbl)}</span>
-          <div id="t3lui-ta-filter-pills" class="t3lui-ta-filter-pills"></div>
-          <button type="button" id="t3lui-ta-clear-filters" class="t3lui-ta-clear-btn" disabled>${esc(ta.clearFilters)}</button>
+        <div id="t3lui-ta-metric-desc" class="t3lui-ta-metric-hint-bar" hidden></div>
+
+        <div class="t3lui-ta-subnav">
+          <div class="t3lui-ta-tabs" id="t3lui-ta-tabs">
+            <button type="button" class="t3lui-ta-tab-btn ${(ui.activeTab || 'overview') === 'overview' ? 'is-active' : ''}" data-tab="overview">${esc(ta.tabOverview)}</button>
+            <button type="button" class="t3lui-ta-tab-btn ${ui.activeTab === 'requests' ? 'is-active' : ''}" data-tab="requests">${esc(ta.tabRequests)}</button>
+            <button type="button" class="t3lui-ta-tab-btn ${ui.activeTab === 'sessions' ? 'is-active' : ''}" data-tab="sessions">${esc(ta.tabSessions)}</button>
+            <button type="button" class="t3lui-ta-tab-btn ${ui.activeTab === 'context' ? 'is-active' : ''}" data-tab="context">${esc(ta.tabContext)}</button>
+          </div>
+          <div class="t3lui-ta-filters-bar" style="flex:1;min-width:260px">
+            <span class="t3lui-ta-filters-lbl">${esc(ta.filtersLbl)}</span>
+            <div id="t3lui-ta-filter-pills" class="t3lui-ta-filter-pills"></div>
+            <button type="button" id="t3lui-ta-clear-filters" class="t3lui-ta-clear-btn" disabled>${esc(ta.clearFilters)}</button>
+          </div>
         </div>
 
         <div id="t3lui-ta-kpis" class="t3lui-ta-kpis"></div>
 
-        <section class="t3lui-ta-card">
-          <div class="t3lui-ta-card-head">
-            <div>
-              <h2 class="t3lui-ta-card-h2">${esc(ta.dailyTitle)}</h2>
-              <p class="t3lui-ta-card-desc">${esc(ta.dailyDesc)}</p>
-            </div>
-            <div class="t3lui-ta-controls">
-              <div class="t3lui-ta-seg" id="t3lui-ta-daily-sw">
-                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'heatmap' ? 'is-active' : ''}" data-dm="heatmap">${esc(ta.modeHeatmap)}</button>
-                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'bars' ? 'is-active' : ''}" data-dm="bars">${esc(ta.modeBars)}</button>
-                <button type="button" class="t3lui-ta-seg-btn ${ui.dailyMode === 'hourly' ? 'is-active' : ''}" data-dm="hourly">${esc(ta.modeHourly)}</button>
+        <!-- TAB 1: OVERVIEW -->
+        <div class="t3lui-ta-tab-pane" data-ta-tab="overview">
+          <div id="t3lui-ta-provider-strip" class="t3lui-ta-provider-strip"></div>
+          <div id="t3lui-ta-insights" class="t3lui-ta-insights"></div>
+
+          <section class="t3lui-ta-card">
+            <div class="t3lui-ta-card-head">
+              <div>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.dailyTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.dailyDesc)}</p>
               </div>
-              <div id="t3lui-ta-hm-legend" class="t3lui-ta-hm-legend">
+              <div class="t3lui-ta-hm-legend">
                 <span>${esc(ta.less)}</span>
                 <span class="t3lui-ta-hm-sw" data-lvl="0"></span>
                 <span class="t3lui-ta-hm-sw" data-lvl="1"></span>
@@ -1953,71 +2260,227 @@
                 <span>${esc(ta.more)}</span>
               </div>
             </div>
-          </div>
-          <div id="t3lui-ta-daily-stage"></div>
-        </section>
+            <div id="t3lui-ta-hm-stage"></div>
+          </section>
 
-        <section class="t3lui-ta-split">
-          <div class="t3lui-ta-card">
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.projTopTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.projTopDesc)}</p>
+                </div>
+              </div>
+              <div id="t3lui-ta-ov-projects" class="t3lui-ta-list"></div>
+            </div>
+
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.modelTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.modelDesc)}</p>
+                </div>
+                <div class="t3lui-ta-seg" id="t3lui-ta-model-sw">
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'model' ? 'is-active' : ''}" data-mg="model">${esc(ta.groupModel)}</button>
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'pool' ? 'is-active' : ''}" data-mg="pool">${esc(ta.groupPool)}</button>
+                </div>
+              </div>
+              <div id="t3lui-ta-model-list" class="t3lui-ta-list"></div>
+              <div class="t3lui-ta-legend">
+                <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-in"></span>${esc(ta.newIn)}</span>
+                <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-cache"></span>${esc(ta.cacheHit)}</span>
+                <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-think"></span>${esc(ta.thinkLbl)}</span>
+                <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-out"></span>${esc(ta.outLbl)}</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.matrixTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.matrixDesc)}</p>
+                </div>
+              </div>
+              <div id="t3lui-ta-ov-matrix"></div>
+            </div>
+
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.topSessTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.topSessDesc)}</p>
+                </div>
+                <div class="t3lui-ta-seg" id="t3lui-ta-topsess-sw">
+                  <button type="button" class="t3lui-ta-seg-btn ${(ui.topSessionsMode || 'tokens') === 'tokens' ? 'is-active' : ''}" data-tsm="tokens">${esc(ta.topModeTokens)}</button>
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.topSessionsMode === 'cost' ? 'is-active' : ''}" data-tsm="cost">${esc(ta.topModeCost)}</button>
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.topSessionsMode === 'active' ? 'is-active' : ''}" data-tsm="active">${esc(ta.topModeActive)}</button>
+                </div>
+              </div>
+              <div id="t3lui-ta-top-sessions" class="t3lui-ta-top-sess-list"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- TAB 2: REQUESTS -->
+        <div class="t3lui-ta-tab-pane" data-ta-tab="requests" hidden>
+          <section class="t3lui-ta-card">
             <div class="t3lui-ta-card-head">
               <div>
-                <h2 class="t3lui-ta-card-h2">${esc(ta.modelTitle)}</h2>
-                <p class="t3lui-ta-card-desc">${esc(ta.modelDesc)}</p>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.barsCardTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.barsCardDesc)}</p>
               </div>
-              <div class="t3lui-ta-seg" id="t3lui-ta-model-sw">
-                <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'model' ? 'is-active' : ''}" data-mg="model">${esc(ta.groupModel)}</button>
-                <button type="button" class="t3lui-ta-seg-btn ${ui.modelGroup === 'pool' ? 'is-active' : ''}" data-mg="pool">${esc(ta.groupPool)}</button>
+              <div class="t3lui-ta-controls">
+                <div class="t3lui-ta-seg" id="t3lui-ta-trend-sw">
+                  <button type="button" class="t3lui-ta-seg-btn ${(ui.trendMode || '14d') === '14d' ? 'is-active' : ''}" data-tm="14d">${esc(ta.trend14d)}</button>
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.trendMode === '30d' ? 'is-active' : ''}" data-tm="30d">${esc(ta.trend30d)}</button>
+                  <button type="button" class="t3lui-ta-seg-btn ${ui.trendMode === 'monthly' ? 'is-active' : ''}" data-tm="monthly">${esc(ta.trendMonthly)}</button>
+                </div>
+                <div class="t3lui-ta-hm-legend">
+                  <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-in"></span>${esc(ta.newIn)}</span>
+                  <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-cache"></span>${esc(ta.cacheHit)}</span>
+                  <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-out"></span>${esc(ta.outLbl)}</span>
+                </div>
               </div>
             </div>
-            <div id="t3lui-ta-model-list" class="t3lui-ta-list"></div>
-            <div class="t3lui-ta-legend">
-              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-in"></span>${esc(ta.newIn)}</span>
-              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-cache"></span>${esc(ta.cacheHit)}</span>
-              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-think"></span>${esc(ta.thinkLbl)}</span>
-              <span class="t3lui-ta-legend-item"><span class="t3lui-ta-swatch t3lui-ta-seg-out"></span>${esc(ta.outLbl)}</span>
-            </div>
-          </div>
+            <div id="t3lui-ta-req-bars"></div>
+          </section>
 
-          <div class="t3lui-ta-card">
+          <section class="t3lui-ta-card">
             <div class="t3lui-ta-card-head">
               <div>
-                <h2 class="t3lui-ta-card-h2">${esc(ta.scenTitle)}</h2>
-                <p class="t3lui-ta-card-desc">${esc(ta.scenDesc)}</p>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.blocksCardTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.blocksCardDesc)}</p>
               </div>
             </div>
-            <div id="t3lui-ta-scenario-list" class="t3lui-ta-list"></div>
-          </div>
-        </section>
+            <div id="t3lui-ta-req-blocks"></div>
+            <details id="t3lui-ta-block-history" class="t3lui-ta-block-history" hidden>
+              <summary><span>${esc(ta.blockHistory)}</span><span data-history-count></span></summary>
+              <div data-history-blocks></div>
+            </details>
+          </section>
 
-        <section class="t3lui-ta-card">
-          <div class="t3lui-ta-card-head">
-            <div>
-              <h2 class="t3lui-ta-card-h2">${esc(ta.explorerTitle)}</h2>
-              <p class="t3lui-ta-card-desc">${esc(ta.explorerDesc)}</p>
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.hourlyCardTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.hourlyCardDesc)}</p>
+                </div>
+              </div>
+              <div id="t3lui-ta-req-hourly"></div>
             </div>
-            <div class="t3lui-ta-seg" id="t3lui-ta-explorer-sw">
-              <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'sessions' ? 'is-active' : ''}" data-em="sessions">${esc(ta.modeSessions)}</button>
-              <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'projects' ? 'is-active' : ''}" data-em="projects">${esc(ta.modeProjects)}</button>
+
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div>
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.scenTitle)}</h2>
+                  <p class="t3lui-ta-card-desc">${esc(ta.scenDesc)}</p>
+                </div>
+              </div>
+              <div id="t3lui-ta-scenario-list" class="t3lui-ta-list"></div>
             </div>
-          </div>
+          </section>
+        </div>
 
-          <div id="t3lui-ta-project-chips" class="t3lui-ta-chips"></div>
+        <!-- TAB 3: SESSIONS -->
+        <div class="t3lui-ta-tab-pane" data-ta-tab="sessions" hidden>
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <h2 class="t3lui-ta-card-h2">${esc(ta.shapeTitle)}</h2>
+                  <div class="t3lui-ta-seg" id="t3lui-ta-shape-sw">
+                    <button type="button" class="t3lui-ta-seg-btn ${(ui.shapeMode || 'messages') === 'messages' ? 'is-active' : ''}" data-sm="messages">${esc(ta.shapeMsgs)}</button>
+                    <button type="button" class="t3lui-ta-seg-btn ${ui.shapeMode === 'duration' ? 'is-active' : ''}" data-sm="duration">${esc(ta.shapeDur)}</button>
+                    <button type="button" class="t3lui-ta-seg-btn ${ui.shapeMode === 'tools' ? 'is-active' : ''}" data-sm="tools">${esc(ta.shapeTools)}</button>
+                  </div>
+                </div>
+                <span id="t3lui-ta-shape-meta" class="t3lui-ta-pill-meta"></span>
+              </div>
+              <div id="t3lui-ta-shape-chart"></div>
+            </div>
 
-          <div class="t3lui-ta-toolbar">
-            <input id="t3lui-ta-search-input" class="t3lui-ta-input" type="text" placeholder="${esc(ta.searchPh)}" value="${esc(ui.search || '')}" />
-            <select id="t3lui-ta-sort-select" class="t3lui-ta-select">
-              ${Object.entries(ta.sorts)
-                .map(([k, lbl]) => `<option value="${esc(k)}" ${ui.sort === k ? 'selected' : ''}>${esc(lbl)}</option>`)
-                .join('')}
-            </select>
-            <label class="t3lui-ta-check-lbl">
-              <input id="t3lui-ta-lowcache-cb" type="checkbox" ${ui.lowCacheOnly ? 'checked' : ''} />
-              <span>${esc(ta.lowCacheOnly)}</span>
-            </label>
-          </div>
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <h2 class="t3lui-ta-card-h2">${esc(ta.skillsTitle)}</h2>
+              </div>
+              <div id="t3lui-ta-skills-body"></div>
+            </div>
+          </section>
 
-          <div id="t3lui-ta-explorer-body"></div>
-        </section>
+          <section class="t3lui-ta-card">
+            <div class="t3lui-ta-card-head">
+              <h2 class="t3lui-ta-card-h2">${esc(ta.toolsTitle)}</h2>
+              <span id="t3lui-ta-tools-meta" class="t3lui-ta-pill-meta"></span>
+            </div>
+            <div id="t3lui-ta-tools-body"></div>
+          </section>
+
+          <section id="t3lui-ta-explorer-card" class="t3lui-ta-card">
+            <div class="t3lui-ta-card-head">
+              <div>
+                <h2 class="t3lui-ta-card-h2">${esc(ta.explorerTitle)}</h2>
+                <p class="t3lui-ta-card-desc">${esc(ta.explorerDesc)}</p>
+              </div>
+              <div class="t3lui-ta-seg" id="t3lui-ta-explorer-sw">
+                <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'sessions' ? 'is-active' : ''}" data-em="sessions">${esc(ta.modeSessions)}</button>
+                <button type="button" class="t3lui-ta-seg-btn ${ui.explorerMode === 'projects' ? 'is-active' : ''}" data-em="projects">${esc(ta.modeProjects)}</button>
+              </div>
+            </div>
+
+            <div id="t3lui-ta-project-chips" class="t3lui-ta-chips"></div>
+
+            <div class="t3lui-ta-toolbar">
+              <input id="t3lui-ta-search-input" class="t3lui-ta-input" type="text" placeholder="${esc(ta.searchPh)}" value="${esc(ui.search || '')}" />
+              <select id="t3lui-ta-sort-select" class="t3lui-ta-select">
+                ${Object.entries(ta.sorts)
+                  .map(([k, lbl]) => `<option value="${esc(k)}" ${ui.sort === k ? 'selected' : ''}>${esc(lbl)}</option>`)
+                  .join('')}
+              </select>
+              <label class="t3lui-ta-check-lbl">
+                <input id="t3lui-ta-lowcache-cb" type="checkbox" ${ui.lowCacheOnly ? 'checked' : ''} />
+                <span>${esc(ta.lowCacheOnly)}</span>
+              </label>
+            </div>
+
+            <div id="t3lui-ta-explorer-body"></div>
+          </section>
+        </div>
+
+        <!-- TAB 4: CONTEXT -->
+        <div class="t3lui-ta-tab-pane" data-ta-tab="context" hidden>
+          <div id="t3lui-ta-ctx-kpis" class="t3lui-ta-kpis t3lui-ta-kpis-4"></div>
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <h2 class="t3lui-ta-card-h2">${esc(ta.ctxScaleDistTitle)}</h2>
+              </div>
+              <div id="t3lui-ta-ctx-scale-chart"></div>
+            </div>
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <h2 class="t3lui-ta-card-h2">${esc(ta.ctxCacheDistTitle)}</h2>
+              </div>
+              <div id="t3lui-ta-ctx-cache-chart"></div>
+            </div>
+          </section>
+          <section class="t3lui-ta-split">
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <h2 class="t3lui-ta-card-h2">${esc(ta.ctxHeaviestTitle)}</h2>
+              </div>
+              <div id="t3lui-ta-ctx-heaviest" class="t3lui-ta-top-sess-list"></div>
+            </div>
+            <div class="t3lui-ta-card">
+              <div class="t3lui-ta-card-head">
+                <h2 class="t3lui-ta-card-h2">${esc(ta.ctxLowCacheTitle)}</h2>
+              </div>
+              <div id="t3lui-ta-ctx-lowcache" class="t3lui-ta-top-sess-list"></div>
+            </div>
+          </section>
+        </div>
       </div>
     `;
 
@@ -2039,6 +2502,34 @@
     }, 500);
   }
 
+  function copyTextWithFeedback(text, btn, defaultLabel, copiedLabel) {
+    if (!text) return;
+    const finish = () => {
+      if (!btn) return;
+      btn.textContent = copiedLabel;
+      setTimeout(() => {
+        if (btn && btn.isConnected) btn.textContent = defaultLabel;
+      }, 1500);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(finish).catch(() => {});
+      return;
+    }
+    try {
+      const taEl = document.createElement('textarea');
+      taEl.value = text;
+      taEl.style.position = 'fixed';
+      taEl.style.opacity = '0';
+      document.body.appendChild(taEl);
+      taEl.select();
+      document.execCommand('copy');
+      taEl.remove();
+      finish();
+    } catch {
+      // ignore clipboard error
+    }
+  }
+
   function bindAnalyticsPanelEvents(panel) {
     panel.addEventListener('scroll', hideTaTooltip, { passive: true });
 
@@ -2052,30 +2543,83 @@
       renderAnalyticsDashboard();
     });
 
-    panel.querySelector('#t3lui-ta-metric-sw')?.addEventListener('click', (e) => {
+    const metricSw = panel.querySelector('#t3lui-ta-metric-sw');
+    metricSw?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-m]');
       if (!btn || !state.taUi) return;
       state.taUi.metric = btn.getAttribute('data-m') || 'cost';
       renderAnalyticsDashboard();
     });
+    metricSw?.querySelectorAll('[data-m]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => {
+        const m = btn.getAttribute('data-m');
+        const ta = t().ta;
+        const hint = ta.metricHints?.[m];
+        if (!hint) return;
+        showTaTooltip(
+          btn,
+          `<div style="font-weight:600;margin-bottom:3px">${esc(btn.textContent)}</div>
+           <div style="color:var(--t3lui-fg-muted);font-size:11px;line-height:1.45;max-width:280px">${esc(hint)}</div>`
+        );
+      });
+      btn.addEventListener('mouseleave', hideTaTooltip);
+    });
+    const helpBtn = panel.querySelector('#t3lui-ta-metric-help');
+    if (helpBtn) {
+      const showAllHints = () => {
+        const ta = t().ta;
+        const rows = [
+          ['cost', ta.metricCost],
+          ['total', ta.metricTotal],
+          ['weighted', ta.metricWeighted],
+          ['billable', ta.metricBillable],
+          ['calls', ta.metricCalls]
+        ]
+          .map(
+            ([k, lbl]) =>
+              `<div style="margin-top:4px;line-height:1.4"><strong>${esc(lbl)}</strong>: <span style="color:var(--t3lui-fg-muted)">${esc(ta.metricHints[k])}</span></div>`
+          )
+          .join('');
+        showTaTooltip(
+          helpBtn,
+          `<div style="font-weight:600;margin-bottom:4px">${esc(ta.metricGuideTitle)}</div>
+           <div style="font-size:11px;max-width:340px">${rows}</div>`
+        );
+      };
+      helpBtn.addEventListener('mouseenter', showAllHints);
+      helpBtn.addEventListener('mouseleave', hideTaTooltip);
+      helpBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showAllHints();
+      });
+    }
 
     panel.querySelector('#t3lui-ta-range-sw')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-r]');
       if (!btn || !state.taUi) return;
       state.taUi.rangeDays = Number(btn.getAttribute('data-r') || 30);
-      state.taUi.sessionsLimit = 150;
+      state.taUi.sessionsPage = 1;
+      state.taUi.selectedSessionId = null;
       renderAnalyticsDashboard();
     });
 
     panel.querySelector('#t3lui-ta-provider-sel')?.addEventListener('change', (e) => {
       if (!state.taUi) return;
       state.taUi.provider = e.target.value || 'all';
-      state.taUi.sessionsLimit = 150;
+      state.taUi.sessionsPage = 1;
+      state.taUi.selectedSessionId = null;
       renderAnalyticsDashboard();
     });
 
     panel.querySelector('#t3lui-ta-refresh-btn')?.addEventListener('click', (e) => {
       void fetchTokenAnalyticsData(Boolean(e.shiftKey));
+    });
+
+    panel.querySelector('#t3lui-ta-copy-md')?.addEventListener('click', (e) => {
+      if (!A || !cachedTaVm || !state.taUi) return;
+      const ta = t().ta;
+      const md = A.formatMarkdownSummary(cachedTaVm, state.taUi, isZh());
+      copyTextWithFeedback(md, e.currentTarget, ta.copySummary, ta.copied);
     });
 
     panel.querySelector('#t3lui-ta-exp-json')?.addEventListener('click', () => {
@@ -2093,13 +2637,46 @@
     panel.querySelector('#t3lui-ta-clear-filters')?.addEventListener('click', () => {
       if (!state.taUi) return;
       state.taUi.filters = { date: null, model: null, pool: null, scenario: null, projectKey: null };
+      state.taUi.sessionsPage = 1;
+      state.taUi.selectedSessionId = null;
       renderAnalyticsDashboard();
     });
 
-    panel.querySelector('#t3lui-ta-daily-sw')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-dm]');
+    panel.querySelector('#t3lui-ta-tabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tab]');
       if (!btn || !state.taUi) return;
-      state.taUi.dailyMode = btn.getAttribute('data-dm') || 'heatmap';
+      state.taUi.activeTab = btn.getAttribute('data-tab') || 'overview';
+      hideTaTooltip();
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-trend-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tm]');
+      if (!btn || !state.taUi) return;
+      state.taUi.trendMode = btn.getAttribute('data-tm') || '14d';
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-block-history')?.addEventListener('toggle', (e) => {
+      if (e.target.open) renderRequestBlocks(panel, cachedTaVm?.blocks);
+    });
+
+    panel.querySelector('[data-ta-tab="requests"]')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-blk-model]');
+      if (btn) toggleTaFilter('model', btn.getAttribute('data-blk-model'));
+    });
+
+    panel.querySelector('#t3lui-ta-topsess-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tsm]');
+      if (!btn || !state.taUi) return;
+      state.taUi.topSessionsMode = btn.getAttribute('data-tsm') || 'tokens';
+      renderAnalyticsDashboard();
+    });
+
+    panel.querySelector('#t3lui-ta-shape-sw')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sm]');
+      if (!btn || !state.taUi) return;
+      state.taUi.shapeMode = btn.getAttribute('data-sm') || 'messages';
       renderAnalyticsDashboard();
     });
 
@@ -2120,19 +2697,22 @@
     panel.querySelector('#t3lui-ta-search-input')?.addEventListener('input', (e) => {
       if (!state.taUi) return;
       state.taUi.search = e.target.value || '';
-      state.taUi.sessionsLimit = 150;
+      state.taUi.sessionsPage = 1;
+      state.taUi.selectedSessionId = null;
       renderAnalyticsExplorerOnly();
     });
 
     panel.querySelector('#t3lui-ta-sort-select')?.addEventListener('change', (e) => {
       if (!state.taUi) return;
       state.taUi.sort = e.target.value || 'metric';
+      state.taUi.sessionsPage = 1;
       renderAnalyticsExplorerOnly();
     });
 
     panel.querySelector('#t3lui-ta-lowcache-cb')?.addEventListener('change', (e) => {
       if (!state.taUi) return;
       state.taUi.lowCacheOnly = Boolean(e.target.checked);
+      state.taUi.sessionsPage = 1;
       renderAnalyticsExplorerOnly();
     });
   }
@@ -2156,6 +2736,13 @@
   }
 
   function syncAnalyticsSwitchers(panel, ui) {
+    const activeTab = ui.activeTab || 'overview';
+    panel.querySelectorAll('#t3lui-ta-tabs [data-tab]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-tab') === activeTab);
+    });
+    panel.querySelectorAll('.t3lui-ta-tab-pane[data-ta-tab]').forEach((pane) => {
+      pane.hidden = pane.getAttribute('data-ta-tab') !== activeTab;
+    });
     panel.querySelectorAll('#t3lui-ta-currency-sw [data-cur]').forEach((b) => {
       b.classList.toggle('is-active', b.getAttribute('data-cur') === ui.currency);
     });
@@ -2165,8 +2752,14 @@
     panel.querySelectorAll('#t3lui-ta-range-sw [data-r]').forEach((b) => {
       b.classList.toggle('is-active', Number(b.getAttribute('data-r')) === ui.rangeDays);
     });
-    panel.querySelectorAll('#t3lui-ta-daily-sw [data-dm]').forEach((b) => {
-      b.classList.toggle('is-active', b.getAttribute('data-dm') === ui.dailyMode);
+    panel.querySelectorAll('#t3lui-ta-trend-sw [data-tm]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-tm') === (ui.trendMode || '14d'));
+    });
+    panel.querySelectorAll('#t3lui-ta-topsess-sw [data-tsm]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-tsm') === (ui.topSessionsMode || 'tokens'));
+    });
+    panel.querySelectorAll('#t3lui-ta-shape-sw [data-sm]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-sm') === (ui.shapeMode || 'messages'));
     });
     panel.querySelectorAll('#t3lui-ta-model-sw [data-mg]').forEach((b) => {
       b.classList.toggle('is-active', b.getAttribute('data-mg') === ui.modelGroup);
@@ -2187,14 +2780,57 @@
       }
       provSel.value = ui.provider || 'all';
     }
-    const legend = panel.querySelector('#t3lui-ta-hm-legend');
-    if (legend) legend.style.display = ui.dailyMode === 'heatmap' ? '' : 'none';
+    const sortSel = panel.querySelector('#t3lui-ta-sort-select');
+    if (sortSel && sortSel.value !== (ui.sort || 'metric')) sortSel.value = ui.sort || 'metric';
+    const lowCb = panel.querySelector('#t3lui-ta-lowcache-cb');
+    if (lowCb && lowCb.checked !== Boolean(ui.lowCacheOnly)) lowCb.checked = Boolean(ui.lowCacheOnly);
+
+    const metricDesc = panel.querySelector('#t3lui-ta-metric-desc');
+    if (metricDesc) {
+      const showFormula = ui.metric === 'weighted' || ui.metric === 'billable';
+      metricDesc.hidden = !showFormula;
+      if (showFormula) {
+        const ta = t().ta;
+        metricDesc.textContent = ta.metricHints?.[ui.metric] || '';
+      }
+    }
+  }
+
+  function focusSessionInExplorer(sessionId) {
+    if (!sessionId || !state.taUi || !cachedTaVm) return;
+    const ui = state.taUi;
+    ui.activeTab = 'sessions';
+    ui.explorerMode = 'sessions';
+    let idx = cachedTaVm.sessions.findIndex((s) => s.id === sessionId);
+    if (idx < 0) {
+      for (let i = 0; i < cachedTaVm.sessions.length; i++) {
+        const par = cachedTaVm.sessions[i];
+        if ((par.children || []).some((ch) => ch.id === sessionId)) {
+          idx = i;
+          ui.expandedParents[par.id] = true;
+          break;
+        }
+      }
+    }
+    if (idx >= 0) {
+      ui.sessionsPage = Math.floor(idx / (ui.sessionsPageSize || 10)) + 1;
+    }
+    ui.selectedSessionId = sessionId;
+    renderAnalyticsDashboard();
+    const panel = document.getElementById(TA_PANEL_ID);
+    panel?.querySelector('#t3lui-ta-explorer-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   function toggleTaFilter(key, val) {
     if (!state.taUi) return;
     const f = state.taUi.filters;
     f[key] = f[key] === val ? null : val;
+    if (key === 'date' && f.date) {
+      const history = document.getElementById('t3lui-ta-block-history');
+      if (history) history.open = true;
+    }
+    state.taUi.sessionsPage = 1;
+    state.taUi.selectedSessionId = null;
     renderAnalyticsDashboard();
   }
 
@@ -2310,99 +2946,411 @@
       return;
     }
 
-    const limit = ui.sessionsLimit || 150;
-    const shown = vm.sessions.slice(0, limit);
-    const renderSessRow = (s, isChild = false) => {
-      const cr = A.calcCacheRate(s);
-      const lowCache = cr !== null && cr < 80;
-      const children = !isChild ? s.children || [] : [];
-      const expanded = Boolean(ui.expandedParents[s.id]);
-      const dateStr = s.lastTs
-        ? new Date(s.lastTs).toLocaleString(isZh() ? 'zh-CN' : 'en-GB', {
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23'
-          })
-        : '--';
-      const perfText =
-        s.avgTps || s.avgTtftSec
-          ? `${s.avgTps ? `${s.avgTps.toFixed(1)}/s` : '--'}${s.avgTtftSec ? ` · ${s.avgTtftSec.toFixed(1)}s` : ''}`
+    const limitBody = () => {
+      const pg = vm.sessionsPagination || {
+        items: vm.sessions.slice(0, 10),
+        page: 1,
+        pageSize: 10,
+        totalItems: vm.sessions.length,
+        totalPages: 1,
+        startIndex: 0,
+        endIndex: Math.min(10, vm.sessions.length),
+        pageButtons: [1]
+      };
+      ui.sessionsPage = pg.page;
+      const shown = pg.items;
+      const canJump = Boolean(findConnectedEnvironmentId());
+      const locale = isZh() ? 'zh-CN' : 'en-GB';
+
+      const formatDur = (firstTs, lastTs) => {
+        const diffSec = Math.max(0, Math.round((Number(lastTs || 0) - Number(firstTs || 0)) / 1000));
+        if (diffSec < 60) return `${diffSec}s`;
+        if (diffSec < 3600) return `${Math.round(diffSec / 60)}m`;
+        if (diffSec < 86400) return `${(diffSec / 3600).toFixed(1)}h`;
+        return `${(diffSec / 86400).toFixed(1)}d`;
+      };
+
+      const renderDetailRow = (s) => {
+        const total = Math.max(1, Number(s.inTok || 0) + Number(s.crTok || 0) + Number(s.cwTok || 0) + Number(s.thTok || 0) + Number(s.rsTok || 0));
+        const pIn = ((s.inTok || 0) / total) * 100;
+        const pCr = ((s.crTok || 0) / total) * 100;
+        const pCw = ((s.cwTok || 0) / total) * 100;
+        const pTh = ((s.thTok || 0) / total) * 100;
+        const pRs = Math.max(0, 100 - pIn - pCr - pCw - pTh);
+        const avgCallUsd = s.calls > 0 ? s.cost / s.calls : 0;
+        const modelsHtml = (s.models || [])
+          .slice(0, 6)
+          .map((m) => `<button type="button" class="t3lui-ta-chip" data-det-model="${esc(m)}">${esc(m)}</button>`)
+          .join('');
+        const scenHtml = (s.scenarios || [])
+          .slice(0, 4)
+          .map((sc) => `<button type="button" class="t3lui-ta-chip" data-det-scen="${esc(sc)}">${esc(ta.scenarios[sc]?.label || sc)}</button>`)
+          .join('');
+
+        return `<tr class="t3lui-ta-detail-row">
+          <td colspan="6">
+            <div class="t3lui-ta-detail-box">
+              <div class="t3lui-ta-detail-bar-row">
+                <div class="t3lui-ta-row-bar" style="height:8px;flex:1">
+                  <div class="t3lui-ta-seg-in" style="width:${pIn.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-cache" style="width:${pCr.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-cw" style="width:${pCw.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-think" style="width:${pTh.toFixed(1)}%"></div>
+                  <div class="t3lui-ta-seg-out" style="width:${pRs.toFixed(1)}%"></div>
+                </div>
+                <span class="t3lui-ta-detail-toks">
+                  <span>${esc(ta.newIn)} ${esc(A.formatCompactToken(s.inTok))}</span> ·
+                  <span>${esc(ta.cacheHit)} ${esc(A.formatCompactToken(s.crTok))}</span> ·
+                  ${s.cwTok > 0 ? `<span>${esc(ta.cacheWrite)} ${esc(A.formatCompactToken(s.cwTok))}</span> · ` : ''}
+                  ${s.thTok > 0 ? `<span>${esc(ta.thinkLbl)} ${esc(A.formatCompactToken(s.thTok))}</span> · ` : ''}
+                  <span>${esc(ta.outLbl)} ${esc(A.formatCompactToken(s.outTok))}</span>
+                </span>
+              </div>
+              <div class="t3lui-ta-detail-meta">
+                <span>${esc(ta.detailAvgCallCost)}: <strong>${esc(fmtMoney(avgCallUsd))}</strong></span>
+                <span>${esc(ta.detailSaved)}: <strong>${esc(fmtMoney(s.save || 0))}</strong></span>
+                <span>${esc(ta.detailDuration)}: <strong>${esc(formatDur(s.firstTs, s.lastTs))}</strong></span>
+                <span>${esc(ta.detailActiveDays)}: <strong>${s.activeDays || 1}</strong></span>
+              </div>
+              <div class="t3lui-ta-detail-foot">
+                <div class="t3lui-ta-detail-tags">
+                  ${modelsHtml ? `<span class="t3lui-ta-filters-lbl">${esc(ta.detailModels)}:</span>${modelsHtml}` : ''}
+                  ${scenHtml ? `<span class="t3lui-ta-filters-lbl" style="margin-left:4px">${esc(ta.detailScenarios)}:</span>${scenHtml}` : ''}
+                </div>
+                <div class="t3lui-ta-detail-acts">
+                  ${s.threadId && canJump ? `<button type="button" class="t3lui-ta-action-btn is-primary" data-jump-thread="${esc(s.threadId)}">${esc(ta.detailJump)}</button>` : ''}
+                  ${s.projectKey && s.projectKey !== '__unassigned__' ? `<button type="button" class="t3lui-ta-action-btn" data-det-proj="${esc(s.projectKey)}">${esc(ta.detailFilterProj)}</button>` : ''}
+                  <button type="button" class="t3lui-ta-action-btn" data-copy-sid="${esc(s.id)}">${esc(ta.detailCopyId)}</button>
+                </div>
+              </div>
+            </div>
+          </td>
+        </tr>`;
+      };
+
+      const renderSessRow = (s, isChild = false) => {
+        const cr = A.calcCacheRate(s);
+        const lowCache = cr !== null && cr < 80;
+        const children = !isChild ? s.children || [] : [];
+        const expanded = Boolean(ui.expandedParents[s.id]);
+        const selected = ui.selectedSessionId === s.id;
+        const dateStr = s.lastTs
+          ? new Date(s.lastTs).toLocaleString(locale, {
+              month: '2-digit',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              hourCycle: 'h23'
+            })
           : '--';
-      return `<tr class="${isChild ? 'is-child' : ''}">
-        <td>
-          <div class="t3lui-ta-sess-title" title="${esc(s.title)}">${isChild ? '↳ ' : ''}${esc(s.title)}</div>
-          <div class="t3lui-ta-sess-meta">
-            <span class="t3lui-ta-tag">${esc(s.projectName)}</span>
-            <span class="t3lui-ta-tag">${esc(s.pool)}</span>
-            ${s.isSubagent ? `<span class="t3lui-ta-tag">${esc(ta.subagentBadge)}</span>` : ''}
-            ${
-              children.length > 0
-                ? `<button type="button" class="t3lui-ta-expand-btn" data-exp="${esc(s.id)}">${expanded ? '▾' : '▸'} ${esc(ta.expandChildren(children.length))}</button>`
-                : ''
+        const perfChip =
+          s.avgTps || s.avgTtftSec
+            ? `<span class="t3lui-ta-tag">${esc(`${s.avgTps ? `${s.avgTps.toFixed(0)}/s` : ''}${s.avgTps && s.avgTtftSec ? ' · ' : ''}${s.avgTtftSec ? `${s.avgTtftSec.toFixed(1)}s` : ''}`)}</span>`
+            : '';
+        return `<tr class="is-clickable ${isChild ? 'is-child' : ''} ${selected ? 'is-selected' : ''}" data-sid="${esc(s.id)}">
+          <td>
+            <div class="t3lui-ta-sess-title" title="${esc(s.title)}">${isChild ? '↳ ' : ''}${esc(s.title)}</div>
+            <div class="t3lui-ta-sess-meta">
+              <span class="t3lui-ta-tag">${esc(s.projectName)}</span>
+              <span class="t3lui-ta-tag">${esc(s.pool)}</span>
+              ${s.isSubagent ? `<span class="t3lui-ta-tag">${esc(ta.subagentBadge)}</span>` : ''}
+              ${perfChip}
+              ${
+                children.length > 0
+                  ? `<button type="button" class="t3lui-ta-expand-btn" data-exp="${esc(s.id)}">${expanded ? '▾' : '▸'} ${esc(ta.expandChildren(children.length))}</button>`
+                  : ''
+              }
+            </div>
+          </td>
+          <td>
+            <div class="t3lui-ta-model-name" title="${esc(s.primaryModel || '--')}">${esc(s.primaryModel || '--')}</div>
+            <div class="t3lui-ta-sess-meta">${esc((s.scenarios || []).slice(0, 2).map((sc) => ta.scenarios[sc]?.label || sc).join(' · '))}</div>
+          </td>
+          <td class="t3lui-ta-num">${s.calls}</td>
+          <td class="t3lui-ta-num">
+            <div>${esc(fmtMoney(s.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(s)))}</div>
+            <div style="font-size:10.5px;color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(s.inTok))} / ${esc(A.formatCompactToken(s.crTok))} / ${esc(A.formatCompactToken(s.outTok))}</div>
+          </td>
+          <td class="t3lui-ta-num" style="color:${lowCache ? 'var(--t3lui-warn)' : 'var(--t3lui-ok)'}">${cr !== null ? `${cr.toFixed(1)}%` : '--'}</td>
+          <td class="t3lui-ta-num" style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(dateStr)}</td>
+        </tr>`;
+      };
+
+      const htmlRows = [];
+      for (const s of shown) {
+        htmlRows.push(renderSessRow(s, false));
+        if (ui.selectedSessionId === s.id) {
+          htmlRows.push(renderDetailRow(s));
+        }
+        if (ui.expandedParents[s.id] && s.children?.length) {
+          for (const ch of s.children) {
+            htmlRows.push(renderSessRow(ch, true));
+            if (ui.selectedSessionId === ch.id) {
+              htmlRows.push(renderDetailRow(ch));
             }
+          }
+        }
+      }
+
+      const pageButtonsHtml = pg.pageButtons
+        .map((p) =>
+          p === '...'
+            ? '<span class="t3lui-ta-page-dots">…</span>'
+            : `<button type="button" class="t3lui-ta-page-btn ${p === pg.page ? 'is-active' : ''}" data-pg="${p}">${p}</button>`
+        )
+        .join('');
+
+      body.innerHTML = `
+        <div class="t3lui-ta-table-wrap">
+          <table class="t3lui-ta-table">
+            <colgroup>
+              <col style="width:35%">
+              <col style="width:21%">
+              <col style="width:7%">
+              <col style="width:18%">
+              <col style="width:8%">
+              <col style="width:11%">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>${esc(ta.colSession)}</th>
+                <th>${esc(ta.colModel)}</th>
+                <th class="t3lui-ta-num">${esc(ta.colCalls)}</th>
+                <th class="t3lui-ta-num">${esc(ta.colConsume)}</th>
+                <th class="t3lui-ta-num">${esc(ta.colCache)}</th>
+                <th class="t3lui-ta-num">${esc(ta.colRecent)}</th>
+              </tr>
+            </thead>
+            <tbody>${htmlRows.join('')}</tbody>
+          </table>
+        </div>
+        <div class="t3lui-ta-pagination">
+          <span class="t3lui-ta-page-info">${esc(ta.pageInfo(pg.startIndex + 1, pg.endIndex, pg.totalItems, pg.page, pg.totalPages))}</span>
+          <div class="t3lui-ta-page-controls">
+            <button type="button" class="t3lui-ta-page-btn" data-pg="${pg.page - 1}" ${pg.page <= 1 ? 'disabled' : ''}>${esc(ta.prevPage)}</button>
+            ${pageButtonsHtml}
+            <button type="button" class="t3lui-ta-page-btn" data-pg="${pg.page + 1}" ${pg.page >= pg.totalPages ? 'disabled' : ''}>${esc(ta.nextPage)}</button>
           </div>
-        </td>
-        <td>
-          <div style="font-size:11.5px;font-weight:500">${esc(s.primaryModel || '--')}</div>
-          <div class="t3lui-ta-sess-meta">${esc((s.scenarios || []).slice(0, 2).map((sc) => ta.scenarios[sc]?.label || sc).join(' · '))}</div>
-        </td>
-        <td class="t3lui-ta-num">${s.calls}</td>
-        <td class="t3lui-ta-num">
-          <div>${esc(fmtMoney(s.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(s)))}</div>
-          <div style="font-size:10.5px;color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(s.inTok))} / ${esc(A.formatCompactToken(s.crTok))} / ${esc(A.formatCompactToken(s.outTok))}</div>
-        </td>
-        <td class="t3lui-ta-num" style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(perfText)}</td>
-        <td class="t3lui-ta-num" style="color:${lowCache ? 'var(--t3lui-warn)' : 'var(--t3lui-ok)'}">${cr !== null ? `${cr.toFixed(1)}%` : '--'}</td>
-        <td class="t3lui-ta-num" style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(dateStr)}</td>
-      </tr>`;
-    };
+        </div>
+      `;
 
-    const htmlRows = [];
-    for (const s of shown) {
-      htmlRows.push(renderSessRow(s, false));
-      if (ui.expandedParents[s.id] && s.children?.length) {
-        for (const ch of s.children) htmlRows.push(renderSessRow(ch, true));
-      }
-    }
-    const rem = vm.sessions.length - shown.length;
-
-    body.innerHTML = `
-      <div class="t3lui-ta-table-wrap">
-        <table class="t3lui-ta-table">
-          <thead>
-            <tr>
-              <th>${esc(ta.colSession)}</th>
-              <th>${esc(ta.colModel)}</th>
-              <th class="t3lui-ta-num">${esc(ta.colCalls)}</th>
-              <th class="t3lui-ta-num">${esc(ta.colConsume)}</th>
-              <th class="t3lui-ta-num">${esc(ta.colPerf)}</th>
-              <th class="t3lui-ta-num">${esc(ta.colCache)}</th>
-              <th class="t3lui-ta-num">${esc(ta.colRecent)}</th>
-            </tr>
-          </thead>
-          <tbody>${htmlRows.join('')}</tbody>
-        </table>
-      </div>
-      ${
-        rem > 0
-          ? `<div style="margin-top:8px;text-align:center"><button type="button" id="t3lui-ta-load-more" class="t3lui-ta-action-btn">${esc(ta.loadMore(rem))}</button></div>`
-          : ''
-      }
-    `;
-
-    body.querySelectorAll('[data-exp]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const id = b.getAttribute('data-exp');
-        ui.expandedParents[id] = !ui.expandedParents[id];
-        renderAnalyticsExplorerOnly();
+      body.querySelectorAll('[data-exp]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = b.getAttribute('data-exp');
+          ui.expandedParents[id] = !ui.expandedParents[id];
+          renderAnalyticsExplorerOnly();
+        });
       });
-    });
-    body.querySelector('#t3lui-ta-load-more')?.addEventListener('click', () => {
-      ui.sessionsLimit = limit + 150;
-      renderAnalyticsExplorerOnly();
-    });
+
+      body.querySelectorAll('tr[data-sid]').forEach((row) => {
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('button, a')) return;
+          const sid = row.getAttribute('data-sid');
+          ui.selectedSessionId = ui.selectedSessionId === sid ? null : sid;
+          renderAnalyticsExplorerOnly();
+        });
+      });
+
+      body.querySelectorAll('[data-jump-thread]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToT3Thread(b.getAttribute('data-jump-thread'));
+        });
+      });
+
+      body.querySelectorAll('[data-det-proj]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleTaFilter('projectKey', b.getAttribute('data-det-proj'));
+        });
+      });
+
+      body.querySelectorAll('[data-det-model]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleTaFilter('model', b.getAttribute('data-det-model'));
+        });
+      });
+
+      body.querySelectorAll('[data-det-scen]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleTaFilter('scenario', b.getAttribute('data-det-scen'));
+        });
+      });
+
+      body.querySelectorAll('[data-copy-sid]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          copyTextWithFeedback(b.getAttribute('data-copy-sid'), b, ta.detailCopyId, ta.copied);
+        });
+      });
+
+      body.querySelectorAll('[data-pg]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const targetPg = Number(b.getAttribute('data-pg'));
+          if (!Number.isFinite(targetPg) || targetPg < 1 || targetPg > pg.totalPages || targetPg === pg.page) return;
+          ui.sessionsPage = targetPg;
+          ui.selectedSessionId = null;
+          renderAnalyticsExplorerOnly();
+          panel.querySelector('#t3lui-ta-explorer-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      });
+    };
+    limitBody();
+  }
+
+  function renderVitalityRingSvg(score, tier) {
+    const size = 64;
+    const stroke = 5.5;
+    const r = (size - stroke) / 2;
+    const c = 2 * Math.PI * r;
+    const val = Math.max(0, Math.min(100, Number(score || 0)));
+    const offset = c * (1 - val / 100);
+    const color =
+      tier === 'peak'
+        ? 'var(--t3lui-ta-accent)'
+        : tier === 'high'
+          ? '#22c55e'
+          : tier === 'steady'
+            ? '#3b82f6'
+            : tier === 'light'
+              ? 'var(--t3lui-warn)'
+              : 'var(--t3lui-muted)';
+    return `<svg class="t3lui-ta-vitality-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="var(--t3lui-track)" stroke-width="${stroke}"/>
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"/>
+      <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle" fill="var(--t3lui-fg)" font-size="16" font-weight="700" font-family="var(--t3lui-font-mono)">${val}</text>
+    </svg>`;
+  }
+
+  function renderDeltaBadge(val, suffix = '%', toneMode = 'neutral') {
+    if (val === null || val === undefined || !Number.isFinite(val)) return '';
+    const abs = Math.abs(val);
+    const numStr = abs >= 10 ? String(Math.round(abs)) : abs.toFixed(1);
+    const arrow = suffix === '%' ? (val > 0.05 ? '↑' : val < -0.05 ? '↓' : '') : '';
+    const sign = suffix === '%' ? '' : val > 0 ? '+' : val < 0 ? '-' : '';
+    const dir = val > 0.5 ? 'up' : val < -0.5 ? 'down' : 'flat';
+    let tone = 'flat';
+    if (toneMode === 'cache') {
+      tone = val >= 0.5 ? 'good' : val <= -0.5 ? 'warn' : 'flat';
+    }
+    return `<span class="t3lui-ta-delta" data-dir="${dir}" data-tone="${tone}">${arrow}${sign}${numStr}${suffix}</span>`;
+  }
+
+  function renderRequestBlocks(panel, blocks = []) {
+    const current = panel.querySelector('#t3lui-ta-req-blocks');
+    const history = panel.querySelector('#t3lui-ta-block-history');
+    if (!current || !history) return;
+
+    const ta = t().ta;
+    const nowMs = Date.now();
+    lastBlockRenderMinute = Math.floor(nowMs / 60_000);
+    const liveBlocks = blocks.filter((block) => block.startMs <= nowMs && nowMs < block.endMs);
+    const endedBlocks = blocks.filter((block) => block.endMs <= nowMs);
+    const locale = isZh() ? 'zh-CN' : 'en-GB';
+    const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const date = new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' });
+    const renderGrid = (items, live) => `<div class="t3lui-ta-blocks-grid">${items.map((block) => {
+      const startDate = date.format(block.startMs);
+      const endDate = date.format(block.endMs);
+      const span = `${startDate} ${time.format(block.startMs)} – ${startDate === endDate ? '' : `${endDate} `}${time.format(block.endMs)}`;
+      const status = live ? `${ta.blockActive} · ${ta.blockRemain(Q.formatCompactCountdown(block.endMs, nowMs))}` : ta.blockDone;
+      const elapsed = Math.floor((nowMs - block.startMs) / (block.endMs - block.startMs) * 100);
+      const cacheRate = A.calcCacheRate(block);
+      const tokens = A.getTotalTokens(block);
+      const missingPrices = Number(block.unpriced || 0);
+      const noPrice = missingPrices >= block.calls;
+      const models = (block.topModels || []).map((model) => (
+        `<button type="button" class="t3lui-ta-tag" data-blk-model="${esc(model)}">${esc(model)}</button>`
+      )).join('');
+      return `<div class="t3lui-ta-block-card ${live ? 'is-live' : ''}">
+        <div class="t3lui-ta-block-line">
+          <strong class="t3lui-ta-block-provider">${esc(block.provider)}</strong>
+          <span class="t3lui-ta-kpi-badge" data-level="${live ? 'ok' : 'muted'}">${esc(status)}</span>
+        </div>
+        <div class="t3lui-ta-block-time">${esc(span)}</div>
+        ${live ? `<div class="t3lui-ta-row-bar t3lui-ta-block-progress" aria-hidden="true"><div style="width:${elapsed}%"></div></div>` : ''}
+        <div class="t3lui-ta-block-line">
+          <span class="t3lui-ta-block-cost" data-blk-id="${esc(block.id)}"><span>${esc(noPrice ? ta.blockCostUnknown : ta.blockCost)}</span>${noPrice ? '' : `<strong>${esc(fmtMoney(block.cost))}${missingPrices ? '+' : ''}</strong>`}</span>
+          ${missingPrices ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(missingPrices))}</span>` : ''}
+        </div>
+        <div class="t3lui-ta-block-stats">
+          <span>${esc(A.formatCompactToken(tokens))} tok</span>
+          <span>${block.calls.toLocaleString()} ${esc(ta.callsUnit)}</span>
+          ${cacheRate !== null ? `<span>${esc(ta.colCache)} ${cacheRate.toFixed(0)}%</span>` : ''}
+        </div>
+        ${models ? `<div class="t3lui-ta-sess-meta">${models}</div>` : ''}
+      </div>`;
+    }).join('')}</div>`;
+
+    const liveHtml = liveBlocks.length ? renderGrid(liveBlocks, true) : `<div class="t3lui-ta-sub">${esc(ta.blocksEmpty)}</div>`;
+    if (current.innerHTML !== liveHtml) current.innerHTML = liveHtml;
+    history.hidden = endedBlocks.length === 0;
+    const historyCount = history.querySelector('[data-history-count]');
+    historyCount.textContent = endedBlocks.length.toLocaleString();
+    const historyBody = history.querySelector('[data-history-blocks]');
+    const historyHtml = history.open && endedBlocks.length ? renderGrid(endedBlocks, false) : '';
+    if (historyBody.innerHTML !== historyHtml) historyBody.innerHTML = historyHtml;
+
+    const blockMap = new Map(blocks.map((b) => [b.id, b]));
+    for (const rootEl of [current, historyBody]) {
+      rootEl.querySelectorAll('.t3lui-ta-block-cost[data-blk-id]').forEach((el) => {
+        el.onmouseenter = () => {
+          const blk = blockMap.get(el.getAttribute('data-blk-id'));
+          if (!blk) return;
+          const miss = Number(blk.unpriced || 0);
+          const allUnpriced = miss >= blk.calls;
+          if (allUnpriced) {
+            showTaTooltip(
+              el,
+              `<div style="font-weight:600;margin-bottom:4px">${esc(blk.provider)} · ${esc(ta.blockCostUnknown)}</div>
+               <div style="color:var(--t3lui-fg-muted);font-size:11px;line-height:1.45;max-width:270px">${esc(ta.blockCostUnpricedTip)}</div>`
+            );
+            return;
+          }
+          const lines = [
+            `<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(ta.newIn)} (${esc(A.formatCompactToken(blk.inTok))})</span><strong>${esc(fmtMoney(blk.inCost || 0))}</strong></div>`,
+            `<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(ta.cacheHit)} (${esc(A.formatCompactToken(blk.crTok))})</span><strong>${esc(fmtMoney(blk.crCost || 0))}</strong></div>`
+          ];
+          if (Number(blk.cwTok || 0) > 0 || Number(blk.cwCost || 0) > 0) {
+            lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(ta.cacheWrite)} (${esc(A.formatCompactToken(blk.cwTok || 0))})</span><strong>${esc(fmtMoney(blk.cwCost || 0))}</strong></div>`);
+          }
+          lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(ta.outLbl)} (${esc(A.formatCompactToken(blk.outTok))})</span><strong>${esc(fmtMoney(blk.outCost || 0))}</strong></div>`);
+          if (blk.modelCosts?.length > 1) {
+            lines.push(`<div style="color:var(--t3lui-fg-muted);margin-top:4px">${esc(ta.blockCostByModel)}</div>`);
+            const rows = blk.modelCosts.slice(0, 5);
+            const rest = blk.modelCosts.slice(5);
+            if (rest.length) {
+              rows.push({
+                model: ta.blockCostOtherModels(rest.length),
+                calls: rest.reduce((sum, item) => sum + item.calls, 0),
+                cost: rest.reduce((sum, item) => sum + item.cost, 0),
+                unpriced: rest.reduce((sum, item) => sum + item.unpriced, 0)
+              });
+            }
+            for (const item of rows) {
+              const amount = item.unpriced >= item.calls ? ta.blockCostUnknown : fmtMoney(item.cost) + (item.unpriced ? '+' : '');
+              lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(item.model)}</span><strong style="white-space:nowrap">${esc(amount)}</strong></div>`);
+            }
+          }
+          if (Number(blk.fastCalls || 0) > 0) {
+            lines.push(`<div style="color:var(--t3lui-ta-c4);font-size:10.5px;margin-top:4px">${esc(ta.blockCostFastNote(blk.fastCalls))}</div>`);
+          }
+          if (miss > 0) {
+            lines.push(`<div style="color:var(--t3lui-warn);font-size:10.5px;margin-top:4px">${esc(ta.unpriced(miss))} · ${esc(ta.blockCostUnpricedTip)}</div>`);
+          }
+          lines.push(`<div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:5px;border-top:1px solid var(--t3lui-border);padding-top:4px;max-width:260px;line-height:1.35">${esc(ta.blockCostNote)}</div>`);
+          showTaTooltip(
+            el,
+            `<div style="font-weight:600;margin-bottom:5px">${esc(ta.blockCost)} · ${esc(fmtMoney(blk.cost))}${miss ? '+' : ''}</div>
+             <div style="font-size:11px;display:flex;flex-direction:column;gap:2px;font-family:var(--t3lui-font-mono)">${lines.join('')}</div>`
+          );
+        };
+        el.onmouseleave = hideTaTooltip;
+      });
+    }
   }
 
   function renderAnalyticsDashboard() {
@@ -2449,42 +3397,62 @@
       pillsEl.querySelectorAll('[data-fk]').forEach((b) => {
         b.addEventListener('click', () => {
           ui.filters[b.getAttribute('data-fk')] = null;
+          ui.sessionsPage = 1;
+          ui.selectedSessionId = null;
           renderAnalyticsDashboard();
         });
       });
     }
     if (clearBtn) clearBtn.disabled = activeFilters.length === 0;
 
-    // 2. 6 Core KPI Cards
+    // 2. 6 Core KPI Cards (Magpie-inspired high-density summary)
     const tt = vm.totals;
+    const dl = vm.deltas;
     const cacheLvl = vm.cacheRatePct !== null && vm.cacheRatePct < 80 ? 'warn' : 'ok';
-    const perfText =
-      vm.avgTps || vm.avgTtftSec
-        ? `${vm.avgTps ? `${vm.avgTps.toFixed(1)} tok/s` : '--'} · TTFT ${vm.avgTtftSec ? `${vm.avgTtftSec.toFixed(2)}s` : '--'}`
-        : '--';
+    const blendedPer1M = vm.totalTokens > 0 ? (tt.cost / vm.totalTokens) * 1_000_000 : 0;
+    const avgDurStr = A.formatDurationShort(vm.totalActiveDurationMs || 0, isZh());
+    const speedPart = vm.avgTps ? ` · ${vm.avgTps.toFixed(0)} tok/s` : '';
+
     panel.querySelector('#t3lui-ta-kpis').innerHTML = `
       <div class="t3lui-ta-kpi">
         <div class="t3lui-ta-kpi-head">
-          <span>${esc(ta.kpiCost)}</span>
-          ${tt.unpriced > 0 ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(tt.unpriced))}</span>` : ''}
+          <span>${esc(ta.kpiSessionCount)}</span>
+          ${dl ? renderDeltaBadge(dl.callsPct, '%') : ''}
         </div>
-        <div class="t3lui-ta-kpi-val">${esc(fmtMoney(tt.cost))}</div>
+        <div class="t3lui-ta-kpi-val">${vm.sessionCount.toLocaleString()}</div>
         <div class="t3lui-ta-kpi-sub">
-          <span>${esc(ta.avgDaily)} ${esc(fmtMoney(vm.avgDailyCostUsd))}</span>
+          <span>${esc(ta.medianP90(A.formatCompactToken(vm.medianSessionTokens || 0), A.formatCompactToken(vm.p90SessionTokens || 0)))}</span>
           <span>·</span>
-          <span>${esc(ta.activeDays(vm.activeDaysCount))}</span>
+          <span>${tt.calls.toLocaleString()} ${esc(ta.callsUnit)}</span>
         </div>
       </div>
 
       <div class="t3lui-ta-kpi">
-        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiTokens)}</span></div>
+        <div class="t3lui-ta-kpi-head">
+          <span>${esc(ta.kpiTokens)}</span>
+          ${dl ? renderDeltaBadge(dl.tokensPct, '%') : ''}
+        </div>
         <div class="t3lui-ta-kpi-val">${esc(A.formatCompactToken(vm.totalTokens))}</div>
         <div class="t3lui-ta-kpi-sub">
           <span>${esc(ta.newIn)} ${esc(A.formatCompactToken(tt.inTok))}</span>
           <span>·</span>
-          <span>${esc(ta.cacheHit)} ${esc(A.formatCompactToken(tt.crTok))}</span>
-          <span>·</span>
           <span>${esc(ta.outLbl)} ${esc(A.formatCompactToken(tt.outTok))}</span>
+          ${blendedPer1M > 0 ? `<span>·</span><span>${esc(ta.blendedPer1M(fmtMoney(blendedPer1M)))}</span>` : ''}
+        </div>
+      </div>
+
+      <div class="t3lui-ta-kpi">
+        <div class="t3lui-ta-kpi-head">
+          <span>${esc(ta.kpiCost)}</span>
+          <span class="t3lui-ta-kpi-badges">
+            ${dl ? renderDeltaBadge(dl.costPct, '%') : ''}
+            ${tt.unpriced > 0 ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(tt.unpriced))}</span>` : ''}
+          </span>
+        </div>
+        <div class="t3lui-ta-kpi-val">${esc(fmtMoney(tt.cost))}${tt.unpriced > 0 ? '+' : ''}</div>
+        <div class="t3lui-ta-kpi-sub">
+          <span>${esc(ta.avgDaily)} ${esc(fmtMoney(vm.avgDailyCostUsd))}</span>
+          ${vm.projectedMonthlyCostUsd > 0 ? `<span>·</span><span>${esc(ta.monthlyEst(fmtMoney(vm.projectedMonthlyCostUsd)))}</span>` : ''}
         </div>
       </div>
 
@@ -2493,111 +3461,627 @@
           <span>${esc(ta.kpiCache)}</span>
           <span class="t3lui-ta-kpi-badge" data-level="${cacheLvl}">${esc(ta.cacheSaved(fmtMoney(tt.save)))}</span>
         </div>
-        <div class="t3lui-ta-kpi-val">${vm.cacheRatePct !== null ? `${vm.cacheRatePct.toFixed(1)}%` : '--'}</div>
-        <div class="t3lui-ta-kpi-sub">${esc(vm.cacheRatePct !== null && vm.cacheRatePct < 80 ? ta.lowCacheTip : `${ta.cacheWrite} ${A.formatCompactToken(tt.cwTok)}`)}</div>
-      </div>
-
-      <div class="t3lui-ta-kpi">
-        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiSessions)}</span></div>
-        <div class="t3lui-ta-kpi-val">${tt.calls.toLocaleString()} ${esc(ta.callsUnit)}</div>
+        <div class="t3lui-ta-kpi-val">${esc(A.formatCompactToken(tt.crTok))}</div>
         <div class="t3lui-ta-kpi-sub">
-          <span>${vm.sessionCount} ${esc(ta.sessionsUnit)}</span>
-          ${vm.subagentCount > 0 ? `<span>(${vm.subagentCount} ${esc(ta.subUnit)})</span>` : ''}
-          <span>·</span>
-          <span>${vm.projects.length} ${esc(ta.projUnit)}</span>
+          <span>${esc(ta.cacheHitRateSub(vm.cacheRatePct !== null ? `${vm.cacheRatePct.toFixed(1)}%` : '--'))}</span>
+          ${dl && dl.cacheDiffPp !== null ? renderDeltaBadge(dl.cacheDiffPp, 'pp', 'cache') : ''}
         </div>
       </div>
 
       <div class="t3lui-ta-kpi">
-        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiPerf)}</span></div>
-        <div class="t3lui-ta-kpi-val" style="font-size:17px">${esc(perfText)}</div>
+        <div class="t3lui-ta-kpi-head"><span>${esc(ta.kpiActiveDur)}</span></div>
+        <div class="t3lui-ta-kpi-val" style="font-size:19px">${esc(avgDurStr)}</div>
         <div class="t3lui-ta-kpi-sub">
-          <span>${esc(ta.thinkLbl)} ${vm.thinkSharePct !== null ? `${vm.thinkSharePct.toFixed(1)}%` : '--'} (${esc(A.formatCompactToken(tt.thTok))})</span>
+          <span>${esc(ta.activeDays(vm.activeDaysCount))}</span>
+          <span>·</span>
+          <span>${vm.projects.length} ${esc(ta.projUnit)}${esc(speedPart)}</span>
         </div>
       </div>
 
       ${renderForecastCardHtml(vm, ta)}
     `;
 
-    // 3. Daily stage (heatmap | bars | hourly)
-    const stage = panel.querySelector('#t3lui-ta-daily-stage');
-    if (stage) {
-      if (ui.dailyMode === 'heatmap') {
-        const hm = vm.heatmap;
-        const colStep = 16;
-        const monthsHtml = hm.monthLabels
-          .map((ml) => `<span class="t3lui-ta-hm-month" style="left:${ml.col * colStep}px">${esc(ml.label)}</span>`)
+    // Helper for Magpie-style vertical histogram
+    const renderHistogramHtml = (buckets = [], maxCount = 0, unitText = '') => {
+      const safeMax = Math.max(1, maxCount);
+      return `<div class="t3lui-ta-hist-chart" style="grid-template-columns:repeat(${Math.max(1, buckets.length)},minmax(0,1fr))">${buckets
+        .map((b) => {
+          const pct = b.count > 0 ? Math.max(8, Math.round((b.count / safeMax) * 100)) : 0;
+          return `<div class="t3lui-ta-hist-col" title="${esc(`${b.label}: ${b.count}${unitText}`)}">
+            <span class="t3lui-ta-hist-val">${b.count}</span>
+            <div class="t3lui-ta-hist-track"><div class="t3lui-ta-hist-bar" style="height:${pct}%"></div></div>
+            <span class="t3lui-ta-hist-lbl">${esc(b.label)}</span>
+          </div>`;
+        })
+        .join('')}</div>`;
+    };
+
+    const renderCompactSessionsList = (list = [], valueFormatter) => {
+      if (!list.length) return '';
+      const provBadges = { antigravity: 'AG', codex: 'CX', claude: 'CL', grok: 'GK', pi: 'PI' };
+      return list
+        .map((s) => {
+          const badge = provBadges[s.provider] || String(s.provider || '').slice(0, 2).toUpperCase();
+          return `<button type="button" class="t3lui-ta-top-sess-row" data-focus-sid="${esc(s.id)}">
+            <span class="t3lui-ta-top-sess-ico">${esc(badge)}</span>
+            <div class="t3lui-ta-top-sess-mid">
+              <div class="t3lui-ta-top-sess-title" title="${esc(s.title)}">${esc(s.title)}</div>
+              <div class="t3lui-ta-top-sess-sub">${esc(s.projectName)} · ${esc(s.pool)} · ${esc(s.primaryModel || '--')} · ${s.calls} ${esc(ta.callsUnit)}</div>
+            </div>
+            <span class="t3lui-ta-top-sess-val">${esc(valueFormatter(s))}</span>
+          </button>`;
+        })
+        .join('');
+    };
+
+    // 2.2 Provider Split Strip (Overview)
+    const provStrip = panel.querySelector('#t3lui-ta-provider-strip');
+    if (provStrip) {
+      const pList = vm.providerBreakdown || [];
+      const provTotal = pList.reduce((sum, p) => sum + A.getMetricValue(p, ui.metric), 0);
+      const provColors = { codex: '#10b981', claude: '#d97706', antigravity: '#2563eb', grok: '#e11d48', pi: '#0891b2' };
+      const provLabels = { antigravity: 'Antigravity', codex: 'Codex', claude: 'Claude', grok: 'Grok', pi: 'Pi' };
+      if (pList.length > 0 && provTotal > 0) {
+        const barSegs = pList
+          .map((p) => {
+            const pct = (A.getMetricValue(p, ui.metric) / provTotal) * 100;
+            if (pct <= 0) return '';
+            const c = provColors[p.key] || '#71717a';
+            return `<div class="t3lui-ta-prov-seg ${ui.provider === p.key ? 'is-active' : ''}" data-psel="${esc(p.key)}" style="width:${pct.toFixed(2)}%;background:${c}" title="${esc(`${provLabels[p.key] || p.key}: ${pct.toFixed(1)}%`)}"></div>`;
+          })
           .join('');
-        const colsHtml = hm.weeks.map((week) =>
-          `<div class="t3lui-ta-hm-col">${week.map((c) => {
-            const sel = ui.filters.date === c.date;
-            return `<button type="button" class="t3lui-ta-hm-cell ${sel ? 'is-selected' : ''}" data-lvl="${c.level}" data-date="${c.inRange ? esc(c.date) : ''}"></button>`;
-          }).join('')}</div>`
-        ).join('');
-        const dows = ta.dowLabels;
-        stage.innerHTML = `
-          <div class="t3lui-ta-hm-scroll">
-            <div class="t3lui-ta-hm-inner">
-              <div class="t3lui-ta-hm-months">${monthsHtml}</div>
-              <div class="t3lui-ta-hm-body">
-                <div class="t3lui-ta-hm-days"><span>${esc(dows[0])}</span><span></span><span>${esc(dows[2])}</span><span></span><span>${esc(dows[4])}</span><span></span><span>${esc(dows[6])}</span></div>
-                <div class="t3lui-ta-hm-grid">${colsHtml}</div>
+        const chips = [
+          `<button type="button" class="t3lui-ta-chip ${ui.provider === 'all' ? 'is-active' : ''}" data-psel="all">${esc(ta.providerAllChip)}</button>`
+        ].concat(
+          pList.map((p) => {
+            const pct = ((A.getMetricValue(p, ui.metric) / provTotal) * 100).toFixed(1);
+            const c = provColors[p.key] || '#71717a';
+            return `<button type="button" class="t3lui-ta-chip ${ui.provider === p.key ? 'is-active' : ''}" data-psel="${esc(p.key)}">
+              <span class="t3lui-ta-dot" style="background:${c}"></span>
+              ${esc(provLabels[p.key] || p.key)} ${pct}% · ${esc(A.formatMetricValue(p, ui.metric, ui.currency, ui.usdToCnyRate))}
+            </button>`;
+          })
+        );
+        provStrip.innerHTML = `
+          <div class="t3lui-ta-prov-head">
+            <span class="t3lui-ta-filters-lbl">${esc(ta.providerSplitTitle)}</span>
+            <div class="t3lui-ta-prov-bar">${barSegs}</div>
+          </div>
+          <div class="t3lui-ta-chips">${chips.join('')}</div>
+        `;
+        provStrip.hidden = false;
+        provStrip.querySelectorAll('[data-psel]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const val = el.getAttribute('data-psel') || 'all';
+            ui.provider = ui.provider === val && val !== 'all' ? 'all' : val;
+            ui.sessionsPage = 1;
+            ui.selectedSessionId = null;
+            renderAnalyticsDashboard();
+          });
+        });
+      } else {
+        provStrip.hidden = true;
+        provStrip.innerHTML = '';
+      }
+    }
+
+    // 2.5 Smart Diagnostic Insights (Overview)
+    const insBox = panel.querySelector('#t3lui-ta-insights');
+    if (insBox) {
+      const insights = vm.insights || [];
+      if (insights.length > 0) {
+        insBox.hidden = false;
+        insBox.innerHTML = insights
+          .map(
+            (ins, idx) => `<button type="button" class="t3lui-ta-insight-card" data-level="${esc(ins.level)}" data-ins-idx="${idx}">
+              <div class="t3lui-ta-insight-title">${esc(ins.title)}</div>
+              <div class="t3lui-ta-insight-detail">${esc(ins.detail)}</div>
+            </button>`
+          )
+          .join('');
+        insBox.querySelectorAll('[data-ins-idx]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const ins = insights[Number(btn.getAttribute('data-ins-idx'))];
+            if (!ins) return;
+            if (ins.actionType === 'lowCacheOnly') {
+              ui.activeTab = 'sessions';
+              ui.explorerMode = 'sessions';
+              ui.lowCacheOnly = true;
+              ui.sort = 'cost';
+              ui.sessionsPage = 1;
+              renderAnalyticsDashboard();
+              panel.querySelector('#t3lui-ta-explorer-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } else if (ins.actionType === 'sort') {
+              ui.activeTab = 'sessions';
+              ui.explorerMode = 'sessions';
+              ui.sort = ins.actionValue || 'cost';
+              ui.sessionsPage = 1;
+              renderAnalyticsDashboard();
+              panel.querySelector('#t3lui-ta-explorer-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } else if (ins.actionType === 'filterModel') {
+              toggleTaFilter('model', ins.actionValue);
+            } else if (ins.actionType === 'filterScenario') {
+              toggleTaFilter('scenario', ins.actionValue);
+            } else if (ins.actionType === 'filterDate' && ins.actionValue) {
+              toggleTaFilter('date', ins.actionValue);
+            }
+          });
+        });
+      } else {
+        insBox.hidden = true;
+        insBox.innerHTML = '';
+      }
+    }
+
+    // 3A. Overview: Fixed 6-Month Heatmap + Vitality Panel
+    const hmStage = panel.querySelector('#t3lui-ta-hm-stage');
+    if (hmStage) {
+      const todayStr = A.toLocalDateStr(Date.now());
+      const hm = vm.heatmap;
+      const colStep = 16;
+      const monthsHtml = hm.monthLabels
+        .map((ml) => `<span class="t3lui-ta-hm-month" style="left:${ml.col * colStep}px">${esc(ml.label)}</span>`)
+        .join('');
+      const colsHtml = hm.weeks
+        .map(
+          (week) =>
+            `<div class="t3lui-ta-hm-col">${week
+              .map((c) => {
+                const sel = ui.filters.date === c.date;
+                const isToday = c.inRange && c.date === todayStr;
+                return `<button type="button" class="t3lui-ta-hm-cell ${sel ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}" data-lvl="${c.level}" data-date="${c.inRange ? esc(c.date) : ''}"></button>`;
+              })
+              .join('')}</div>`
+        )
+        .join('');
+      const dows = ta.dowLabels;
+      const sd = vm.selectedDayDetail;
+      const st = vm.streaks || { currentStreak: 0, longestStreak: 0, activeDays: 0, totalDays: 0, peakDay: null };
+      const tierLabel = ta.vitalityTiers?.[sd?.vitality?.tier || 'idle'] || 'Idle';
+      const dowNames = isZh() ? ['日', '一', '二', '三', '四', '五', '六'] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const selMs = A.parseLocalDateMs(sd?.date);
+      const selDow = Number.isFinite(selMs) ? (isZh() ? `周${dowNames[new Date(selMs).getDay()]}` : dowNames[new Date(selMs).getDay()]) : '';
+      const statusTag = sd?.isFiltered
+        ? `<button type="button" id="t3lui-ta-clear-day" class="t3lui-ta-filter-pill" style="font-size:10px;padding:1px 7px">${esc(ta.vitalityFilteredTag)}</button>`
+        : `<span class="t3lui-ta-pill-meta" style="font-size:10px">${esc(sd?.isToday ? ta.vitalityTodayTag : ta.vitalityLatestTag)}</span>`;
+      const selCr = sd?.cacheRatePct;
+      const vitDelta = sd?.vitality?.deltaVsAvgPct;
+
+      hmStage.innerHTML = `
+        <div class="t3lui-ta-hm-layout">
+          <div class="t3lui-ta-hm-left">
+            <div class="t3lui-ta-hm-scroll">
+              <div class="t3lui-ta-hm-inner">
+                <div class="t3lui-ta-hm-months">${monthsHtml}</div>
+                <div class="t3lui-ta-hm-body">
+                  <div class="t3lui-ta-hm-days"><span>${esc(dows[0])}</span><span></span><span>${esc(dows[2])}</span><span></span><span>${esc(dows[4])}</span><span></span><span>${esc(dows[6])}</span></div>
+                  <div class="t3lui-ta-hm-grid">${colsHtml}</div>
+                </div>
               </div>
             </div>
+            <div class="t3lui-ta-streak-strip">
+              <span class="t3lui-ta-streak-item">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--t3lui-warn)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
+                ${esc(ta.streakCurrent(st.currentStreak))}
+              </span>
+              <span class="t3lui-ta-streak-item">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--t3lui-ta-accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+                ${esc(ta.streakLongest(st.longestStreak))}
+              </span>
+              <span class="t3lui-ta-streak-item">${esc(ta.streakActive(st.activeDays, st.totalDays))}</span>
+              ${
+                st.peakDay
+                  ? `<button type="button" class="t3lui-ta-streak-btn" data-peak-date="${esc(st.peakDay.date)}"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--t3lui-ta-c1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>${esc(ta.streakPeak(st.peakDay.date.slice(5)))} · ${esc(fmtMoney(st.peakDay.cost))}</button>`
+                  : ''
+              }
+            </div>
           </div>
-        `;
-        const cellMap = new Map(hm.cells.map((c) => [c.date, c]));
-        stage.querySelectorAll('.t3lui-ta-hm-cell[data-date]').forEach((btn) => {
-          const d = btn.getAttribute('data-date');
-          if (!d) return;
-          btn.addEventListener('mouseenter', () => {
-            const c = cellMap.get(d);
-            if (!c) return;
-            const cr = A.calcCacheRate(c.totals);
-            showTaTooltip(btn, `
-              <div style="font-weight:600;margin-bottom:3px">${esc(c.date)}</div>
-              <div>${esc(fmtMoney(c.totals.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(c.totals)))} tok · ${c.totals.calls} ${esc(ta.callsUnit)}</div>
-              <div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:2px">${esc(ta.colCache)} ${cr !== null ? `${cr.toFixed(1)}%` : '--'}</div>
-            `);
-          });
-          btn.addEventListener('mouseleave', hideTaTooltip);
-          btn.addEventListener('click', () => toggleTaFilter('date', d));
+
+          <div class="t3lui-ta-vitality-card">
+            <div class="t3lui-ta-vitality-head">
+              <div>
+                <div class="t3lui-ta-vitality-title">${esc(ta.vitalityTitle)}</div>
+                <div class="t3lui-ta-vitality-date">${esc(sd?.date || '--')} <span style="color:var(--t3lui-fg-muted);font-weight:400">${esc(selDow)}</span></div>
+              </div>
+              ${statusTag}
+            </div>
+            <div class="t3lui-ta-vitality-main">
+              ${renderVitalityRingSvg(sd?.vitality?.score || 0, sd?.vitality?.tier || 'idle')}
+              <div class="t3lui-ta-vitality-tier-box">
+                <div class="t3lui-ta-vitality-tier-row">
+                  <span class="t3lui-ta-vitality-lbl">${esc(ta.vitalityScoreLbl)}</span>
+                  <span class="t3lui-ta-kpi-badge" data-tier="${esc(sd?.vitality?.tier || 'idle')}">${esc(tierLabel)}</span>
+                </div>
+                <div class="t3lui-ta-vitality-sub">
+                  ${
+                    sd?.totals?.calls > 0
+                      ? vitDelta !== null && vitDelta !== undefined
+                        ? esc(ta.vitalityVsAvg(vitDelta))
+                        : esc(ta.vitalityHours(sd.activeHours || 1))
+                      : esc(ta.vitalityNoActivity)
+                  }
+                </div>
+              </div>
+            </div>
+            <div class="t3lui-ta-vitality-stats">
+              <div><span class="t3lui-ta-vitality-k">${esc(ta.kpiCost)}</span><strong>${esc(fmtMoney(sd?.totals?.cost || 0))}</strong></div>
+              <div><span class="t3lui-ta-vitality-k">${esc(ta.kpiTokens)}</span><strong>${esc(A.formatCompactToken(sd?.totalTokens || 0))}</strong></div>
+              <div><span class="t3lui-ta-vitality-k">${esc(ta.colCalls)}</span><strong>${sd?.totals?.calls || 0} ${esc(ta.callsUnit)}${sd?.activeHours ? ` · ${esc(ta.vitalityHours(sd.activeHours))}` : ''}</strong></div>
+              <div><span class="t3lui-ta-vitality-k">${esc(ta.colCache)}</span><strong>${selCr !== null && selCr !== undefined ? `${selCr.toFixed(1)}%` : '--'}</strong></div>
+            </div>
+            ${
+              sd?.topModel
+                ? `<div class="t3lui-ta-vitality-model">${esc(ta.vitalityTopModel)}: <strong>${esc(sd.topModel)}</strong></div>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+
+      const cellMap = new Map(hm.cells.map((c) => [c.date, c]));
+      hmStage.querySelectorAll('.t3lui-ta-hm-cell[data-date]').forEach((btn) => {
+        const d = btn.getAttribute('data-date');
+        if (!d) return;
+        btn.addEventListener('mouseenter', () => {
+          const c = cellMap.get(d);
+          if (!c) return;
+          const cr = A.calcCacheRate(c.totals);
+          const vScore = c.vitality?.score || 0;
+          showTaTooltip(
+            btn,
+            `
+            <div style="font-weight:600;margin-bottom:3px">${esc(c.date)} · ${esc(ta.vitalityScoreLbl)} ${vScore}</div>
+            <div>${esc(fmtMoney(c.totals.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(c.totals)))} tok · ${c.totals.calls} ${esc(ta.callsUnit)}</div>
+            <div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:2px">${esc(ta.colCache)} ${cr !== null ? `${cr.toFixed(1)}%` : '--'}${c.activeHours ? ` · ${c.activeHours}h` : ''}</div>
+          `
+          );
         });
-      } else if (ui.dailyMode === 'bars') {
-        const bars = vm.dailyBars;
-        const max = vm.dailyBarMax || 1;
-        stage.innerHTML = `<div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(${Math.max(1, bars.length)},minmax(0,1fr))">${bars.map((b) => {
+        btn.addEventListener('mouseleave', hideTaTooltip);
+        btn.addEventListener('click', () => toggleTaFilter('date', d));
+      });
+      hmStage.querySelector('#t3lui-ta-clear-day')?.addEventListener('click', () => {
+        ui.filters.date = null;
+        ui.sessionsPage = 1;
+        renderAnalyticsDashboard();
+      });
+      hmStage.querySelector('[data-peak-date]')?.addEventListener('click', (e) => {
+        const d = e.currentTarget.getAttribute('data-peak-date');
+        if (d) toggleTaFilter('date', d);
+      });
+    }
+
+    // 3B. Overview: Top Projects Bar List
+    const ovProj = panel.querySelector('#t3lui-ta-ov-projects');
+    if (ovProj) {
+      const pList = vm.projects.slice(0, 8);
+      const maxM = pList.reduce((m, p) => Math.max(m, A.getMetricValue(p, ui.metric)), 0) || 1;
+      ovProj.innerHTML =
+        pList.length === 0
+          ? `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`
+          : pList
+              .map((p) => {
+                const mv = A.getMetricValue(p, ui.metric);
+                const wPct = Math.max(3, (mv / maxM) * 100);
+                const active = ui.filters.projectKey === p.key;
+                return `<button type="button" class="t3lui-ta-row-btn ${active ? 'is-active' : ''}" data-ov-pk="${esc(p.key)}">
+                  <div class="t3lui-ta-row-top">
+                    <span class="t3lui-ta-row-name">${esc(p.name)}</span>
+                    <span class="t3lui-ta-row-vals">
+                      <span>${esc(fmtMoney(p.cost))}</span>
+                      <span style="color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(A.getTotalTokens(p)))}</span>
+                    </span>
+                  </div>
+                  <div class="t3lui-ta-row-bar"><div style="width:${wPct.toFixed(1)}%;height:100%;background:var(--t3lui-ta-c1)"></div></div>
+                  <div class="t3lui-ta-row-sub">
+                    <span>${esc(p.providers.join(' / '))}</span>
+                    <span>${p.sessionCount} ${esc(ta.sessionsUnit)} · ${p.calls} ${esc(ta.callsUnit)}</span>
+                  </div>
+                </button>`;
+              })
+              .join('');
+      ovProj.querySelectorAll('[data-ov-pk]').forEach((b) => {
+        b.addEventListener('click', () => toggleTaFilter('projectKey', b.getAttribute('data-ov-pk')));
+      });
+    }
+
+    // 3C. Overview: 7x24 Weekday x Hour Matrix
+    const ovMatrix = panel.querySelector('#t3lui-ta-ov-matrix');
+    if (ovMatrix) {
+      const mx = vm.weekdayHourMatrix;
+      const dows = ta.dowLabels;
+      const hoursHdr = Array.from({ length: 24 }, (_, h) => `<span>${h % 6 === 0 ? String(h) : ''}</span>`).join('');
+      const rowsHtml = mx.grid
+        .map(
+          (row, dow) => `<div class="t3lui-ta-mx-row">
+            <span class="t3lui-ta-mx-dow">${esc(isZh() ? `周${dows[dow]}` : dows[dow])}</span>
+            <div class="t3lui-ta-mx-cells">
+              ${row.map((c) => `<div class="t3lui-ta-mx-cell" data-lvl="${c.level}" data-dow="${dow}" data-hr="${c.hour}"></div>`).join('')}
+            </div>
+          </div>`
+        )
+        .join('');
+      const peakStr =
+        mx.peakHour !== null && mx.peakWeekday !== null
+          ? `${isZh() ? '最忙：周' : 'Peak: '}${dows[mx.peakWeekday]} ${String(mx.peakHour).padStart(2, '0')}:00 · ${ta.nightShareLbl(mx.nightSharePct.toFixed(0))}`
+          : '--';
+      ovMatrix.innerHTML = `
+        <div class="t3lui-ta-matrix is-wide">
+          ${rowsHtml}
+          <div class="t3lui-ta-mx-hdr"><span></span><div class="t3lui-ta-mx-hours">${hoursHdr}</div></div>
+        </div>
+        <div class="t3lui-ta-mx-foot">
+          <span class="t3lui-ta-sub" style="margin:0">${esc(peakStr)}</span>
+          <div class="t3lui-ta-hm-legend">
+            <span>${esc(ta.less)}</span>
+            <span class="t3lui-ta-hm-sw" data-lvl="0"></span>
+            <span class="t3lui-ta-hm-sw" data-lvl="1"></span>
+            <span class="t3lui-ta-hm-sw" data-lvl="2"></span>
+            <span class="t3lui-ta-hm-sw" data-lvl="3"></span>
+            <span class="t3lui-ta-hm-sw" data-lvl="4"></span>
+            <span>${esc(ta.more)}</span>
+          </div>
+        </div>
+      `;
+      ovMatrix.querySelectorAll('.t3lui-ta-mx-cell').forEach((el) => {
+        const dow = Number(el.getAttribute('data-dow'));
+        const hr = Number(el.getAttribute('data-hr'));
+        const c = mx.grid[dow]?.[hr];
+        if (!c) return;
+        el.addEventListener('mouseenter', () => {
+          showTaTooltip(
+            el,
+            `<div style="font-weight:600;margin-bottom:3px">${esc(isZh() ? `周${dows[dow]}` : dows[dow])} ${String(hr).padStart(2, '0')}:00</div>
+             <div>${esc(fmtMoney(c.cost))} · ${esc(A.formatCompactToken(c.inTok + c.crTok + c.cwTok + c.outTok))} tok · ${c.calls} ${esc(ta.callsUnit)}</div>`
+          );
+        });
+        el.addEventListener('mouseleave', hideTaTooltip);
+      });
+    }
+
+    // 3D. Overview: Top 5 Sessions
+    const topSessBox = panel.querySelector('#t3lui-ta-top-sessions');
+    if (topSessBox) {
+      const topList = vm.topSessions || [];
+      const topMode = ui.topSessionsMode || 'tokens';
+      topSessBox.innerHTML =
+        topList.length === 0
+          ? `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`
+          : renderCompactSessionsList(topList, (s) => {
+              if (topMode === 'cost') return fmtMoney(s.cost);
+              if (topMode === 'active') return A.formatDurationShort(s.activeDurationMs || 0, isZh());
+              return A.formatCompactToken(A.getTotalTokens(s));
+            });
+      topSessBox.querySelectorAll('[data-focus-sid]').forEach((btn) => {
+        btn.addEventListener('click', () => focusSessionInExplorer(btn.getAttribute('data-focus-sid')));
+      });
+    }
+
+    // 4A. Requests Tab: Daily/Monthly Bars
+    const reqBars = panel.querySelector('#t3lui-ta-req-bars');
+    if (reqBars) {
+      const bars = vm.dailyBars;
+      const max = vm.dailyBarMax || 1;
+      const isMonthly = vm.trendMode === 'monthly';
+      reqBars.innerHTML = `<div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(${Math.max(1, bars.length)},minmax(0,1fr))">${bars
+        .map((b, idx) => {
           const tTot = b.totals;
           const pctH = Math.max(b.metricValue > 0 ? 4 : 0, Math.round((b.metricValue / max) * 100));
           const sum = Math.max(1, A.getTotalTokens(tTot));
           const outH = Math.round(((tTot.outTok || 0) / sum) * pctH);
           const crH = Math.round(((tTot.crTok || 0) / sum) * pctH);
           const inH = Math.max(0, pctH - outH - crH);
-          const sel = ui.filters.date === b.date;
-          return `<div class="t3lui-ta-bar-col ${sel ? 'is-selected' : ''}" data-bdate="${esc(b.date)}" title="${esc(`${b.date}: ${fmtMoney(tTot.cost)} / ${A.formatCompactToken(b.totalTok)}`)}">
+          const sel = !isMonthly && ui.filters.date === b.date;
+          const showLbl = bars.length <= 16 || idx % 3 === 0 || idx === bars.length - 1;
+          return `<div class="t3lui-ta-bar-col ${sel ? 'is-selected' : ''}" data-bidx="${idx}" ${!isMonthly ? `data-bdate="${esc(b.date)}"` : ''}>
             <div class="t3lui-ta-bar-track">
               <div class="t3lui-ta-bar-seg-out" style="height:${outH}%"></div>
               <div class="t3lui-ta-bar-seg-cache" style="height:${crH}%"></div>
               <div class="t3lui-ta-bar-seg-in" style="height:${inH}%"></div>
             </div>
-            <span class="t3lui-ta-bar-lbl">${esc(b.label)}</span>
+            <span class="t3lui-ta-bar-lbl">${showLbl ? esc(b.label) : ''}</span>
           </div>`;
-        }).join('')}</div>`;
-        stage.querySelectorAll('[data-bdate]').forEach((el) => {
-          el.addEventListener('click', () => toggleTaFilter('date', el.getAttribute('data-bdate')));
+        })
+        .join('')}</div>`;
+      reqBars.querySelectorAll('[data-bidx]').forEach((el) => {
+        const b = bars[Number(el.getAttribute('data-bidx'))];
+        if (!b) return;
+        el.addEventListener('mouseenter', () => {
+          const cr = A.calcCacheRate(b.totals);
+          showTaTooltip(
+            el,
+            `<div style="font-weight:600;margin-bottom:3px">${esc(b.date)}</div>
+             <div>${esc(fmtMoney(b.totals.cost))} · ${esc(A.formatCompactToken(b.totalTok))} tok · ${b.totals.calls} ${esc(ta.callsUnit)}</div>
+             <div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:2px">${esc(ta.colCache)} ${cr !== null ? `${cr.toFixed(1)}%` : '--'}${b.activeDays ? ` · ${ta.activeDays(b.activeDays)}` : ''}</div>`
+          );
         });
+        el.addEventListener('mouseleave', hideTaTooltip);
+      });
+      reqBars.querySelectorAll('[data-bdate]').forEach((el) => {
+        el.addEventListener('click', () => toggleTaFilter('date', el.getAttribute('data-bdate')));
+      });
+    }
+
+    renderRequestBlocks(panel, vm.blocks);
+
+    // 4C. Requests Tab: 24h Distribution Bars
+    const reqHourly = panel.querySelector('#t3lui-ta-req-hourly');
+    if (reqHourly) {
+      const mx = vm.weekdayHourMatrix;
+      const dows = ta.dowLabels;
+      const hrs = vm.hourlyBuckets;
+      const max = vm.hourlyMax || 1;
+      reqHourly.innerHTML = `
+        <div class="t3lui-ta-hourly-summary">
+          <span class="t3lui-ta-pill-meta">${esc(mx.peakHour !== null ? ta.peakHourLbl(String(mx.peakHour).padStart(2, '0')) : '--')}</span>
+          <span class="t3lui-ta-pill-meta">${esc(mx.peakWeekday !== null ? ta.peakDayLbl(dows[mx.peakWeekday]) : '--')}</span>
+          <span class="t3lui-ta-pill-meta">${esc(ta.nightShareLbl(mx.nightSharePct.toFixed(0)))}</span>
+        </div>
+        <div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(24,minmax(0,1fr))">${hrs
+          .map((h) => {
+            const val = A.getMetricValue(h, ui.metric);
+            const pctH = Math.max(val > 0 ? 4 : 0, Math.round((val / max) * 100));
+            return `<div class="t3lui-ta-bar-col" data-hr="${h.hour}">
+              <div class="t3lui-ta-bar-track"><div class="t3lui-ta-bar-seg-hour" style="height:${pctH}%"></div></div>
+              <span class="t3lui-ta-bar-lbl">${h.hour % 3 === 0 ? esc(h.label) : ''}</span>
+            </div>`;
+          })
+          .join('')}</div>
+      `;
+      reqHourly.querySelectorAll('[data-hr]').forEach((el) => {
+        const h = hrs[Number(el.getAttribute('data-hr'))];
+        if (!h) return;
+        el.addEventListener('mouseenter', () => {
+          showTaTooltip(
+            el,
+            `<div style="font-weight:600;margin-bottom:3px">${esc(h.label)}:00 – ${esc(h.label)}:59</div>
+             <div>${esc(fmtMoney(h.cost))} · ${esc(A.formatCompactToken(h.inTok + h.crTok + h.cwTok + h.outTok))} tok · ${h.calls} ${esc(ta.callsUnit)}</div>`
+          );
+        });
+        el.addEventListener('mouseleave', hideTaTooltip);
+      });
+    }
+
+    // 5A. Sessions Tab: Session Shape Histogram
+    const shapeBox = panel.querySelector('#t3lui-ta-shape-chart');
+    const shapeMeta = panel.querySelector('#t3lui-ta-shape-meta');
+    if (shapeBox) {
+      const sh = vm.sessionShape;
+      if (shapeMeta) shapeMeta.textContent = `${sh.sessionCount} ${ta.sessionsUnit}`;
+      shapeBox.innerHTML = `
+        ${renderHistogramHtml(sh.buckets, sh.maxCount, ` ${ta.sessionsUnit}`)}
+        <div class="t3lui-ta-sub" style="margin-top:8px">${esc(sh.caption)}</div>
+      `;
+    }
+
+    // 5B. Sessions Tab: Top Skills
+    const skillsBody = panel.querySelector('#t3lui-ta-skills-body');
+    if (skillsBody) {
+      const skills = vm.toolUsage?.skills || [];
+      if (skills.length === 0) {
+        skillsBody.innerHTML = `<div class="t3lui-ta-empty-center">${esc(ta.skillsEmpty)}</div>`;
       } else {
-        const hrs = vm.hourlyBuckets;
-        const max = vm.hourlyMax || 1;
-        stage.innerHTML = `<div class="t3lui-ta-bars-chart" style="grid-template-columns:repeat(24,minmax(0,1fr))">${hrs.map((h) => {
-          const val = A.getMetricValue(h, ui.metric);
-          const pctH = Math.max(val > 0 ? 4 : 0, Math.round((val / max) * 100));
-          return `<div class="t3lui-ta-bar-col" title="${esc(`${h.label}:00 · ${fmtMoney(h.cost)} · ${A.formatCompactToken(h.inTok + h.crTok + h.outTok)} · ${h.calls} ${ta.callsUnit}`)}">
-            <div class="t3lui-ta-bar-track"><div class="t3lui-ta-bar-seg-hour" style="height:${pctH}%"></div></div>
-            <span class="t3lui-ta-bar-lbl">${h.hour % 3 === 0 ? esc(h.label) : ''}</span>
-          </div>`;
-        }).join('')}</div>`;
+        const maxSk = skills.reduce((m, s) => Math.max(m, s.calls), 0) || 1;
+        skillsBody.innerHTML = `<div class="t3lui-ta-list">${skills
+          .map((sk) => {
+            const wPct = Math.max(4, (sk.calls / maxSk) * 100);
+            return `<div class="t3lui-ta-tool-row">
+              <div class="t3lui-ta-row-top">
+                <span class="t3lui-ta-row-name">/${esc(sk.name)}</span>
+                <span class="t3lui-ta-row-vals"><span>${sk.calls}</span><span style="color:var(--t3lui-fg-muted)">${sk.sessions} ${esc(ta.sessionsUnit)} · ${sk.sharePct.toFixed(0)}%</span></span>
+              </div>
+              <div class="t3lui-ta-row-bar"><div style="width:${wPct.toFixed(1)}%;height:100%;background:var(--t3lui-ta-c3)"></div></div>
+            </div>`;
+          })
+          .join('')}</div>`;
       }
+    }
+
+    // 5C. Sessions Tab: Tool Usage & Categories
+    const toolsBody = panel.querySelector('#t3lui-ta-tools-body');
+    const toolsMeta = panel.querySelector('#t3lui-ta-tools-meta');
+    if (toolsBody) {
+      const tu = vm.toolUsage || { totalToolCalls: 0, toolSessionsCount: 0, tools: [], categories: [] };
+      if (toolsMeta) toolsMeta.textContent = `${tu.totalToolCalls.toLocaleString()} ${ta.callsUnit} · ${tu.toolSessionsCount} ${ta.sessionsUnit}`;
+      if (tu.tools.length === 0) {
+        toolsBody.innerHTML = `<div class="t3lui-ta-sub">${esc(ta.toolsEmpty)}</div>`;
+      } else {
+        const catColors = { bash: '#f59e0b', file: '#3b82f6', search: '#06b6d4', agent: '#10b981', other: '#71717a' };
+        const maxTool = tu.tools[0]?.calls || 1;
+        const leftRows = tu.tools
+          .map((tl) => {
+            const wPct = Math.max(4, (tl.calls / maxTool) * 100);
+            const c = catColors[tl.category] || '#71717a';
+            return `<div class="t3lui-ta-tool-row">
+              <div class="t3lui-ta-tool-line">
+                <span class="t3lui-ta-tool-name"><span class="t3lui-ta-dot" style="background:${c}"></span>${esc(tl.name)}</span>
+                <div class="t3lui-ta-row-bar" style="flex:1"><div style="width:${wPct.toFixed(1)}%;height:100%;background:${c}"></div></div>
+                <span class="t3lui-ta-row-vals">
+                  <strong>${tl.calls}</strong>
+                  <span style="color:var(--t3lui-fg-muted)">${tl.sessions} ${esc(ta.sessionsUnit)}</span>
+                  <span style="color:var(--t3lui-fg-muted)">${tl.sharePct.toFixed(0)}%</span>
+                </span>
+              </div>
+            </div>`;
+          })
+          .join('');
+
+        const catSegs = tu.categories
+          .map((cat) => `<div style="width:${cat.sharePct.toFixed(2)}%;height:100%;background:${catColors[cat.key] || '#71717a'}" title="${esc(`${ta.toolCatNames[cat.key] || cat.key}: ${cat.calls}`)}"></div>`)
+          .join('');
+        const catLegend = tu.categories
+          .map(
+            (cat) => `<li class="t3lui-ta-tool-cat">
+              <span class="t3lui-ta-swatch" style="background:${catColors[cat.key] || '#71717a'}"></span>
+              <span>${esc(ta.toolCatNames[cat.key] || cat.key)}</span>
+              <strong>${cat.calls.toLocaleString()}</strong>
+            </li>`
+          )
+          .join('');
+
+        toolsBody.innerHTML = `<div class="t3lui-ta-tool-grid">
+          <div class="t3lui-ta-tool-bars">${leftRows}</div>
+          <div class="t3lui-ta-tool-cat-box">
+            <div class="t3lui-ta-row-bar t3lui-ta-tool-cat-bar" aria-hidden="true">${catSegs}</div>
+            <ul class="t3lui-ta-tool-cat-list">${catLegend}</ul>
+          </div>
+        </div>`;
+      }
+    }
+
+    // 6. Context Health Tab
+    const ctxKpis = panel.querySelector('#t3lui-ta-ctx-kpis');
+    if (ctxKpis) {
+      const cs = vm.contextStats;
+      ctxKpis.innerHTML = `
+        <div class="t3lui-ta-kpi">
+          <div class="t3lui-ta-kpi-head"><span>${esc(ta.ctxPeakKpi)}</span></div>
+          <div class="t3lui-ta-kpi-val">${esc(A.formatCompactToken(cs.peakPromptTok || 0))}</div>
+          <div class="t3lui-ta-kpi-sub">${esc(ta.activeDays(vm.activeDaysCount))}</div>
+        </div>
+        <div class="t3lui-ta-kpi">
+          <div class="t3lui-ta-kpi-head"><span>${esc(ta.ctxMedianP90Kpi)}</span></div>
+          <div class="t3lui-ta-kpi-val">${esc(A.formatCompactToken(cs.medianPromptTok || 0))}</div>
+          <div class="t3lui-ta-kpi-sub">p90 ${esc(A.formatCompactToken(cs.p90PromptTok || 0))}</div>
+        </div>
+        <div class="t3lui-ta-kpi">
+          <div class="t3lui-ta-kpi-head"><span>${esc(ta.ctxCacheHealthKpi)}</span></div>
+          <div class="t3lui-ta-kpi-val">${vm.cacheRatePct !== null ? `${vm.cacheRatePct.toFixed(1)}%` : '--'}</div>
+          <div class="t3lui-ta-kpi-sub">${esc(ta.cacheSaved(fmtMoney(tt.save)))}</div>
+        </div>
+        <div class="t3lui-ta-kpi">
+          <div class="t3lui-ta-kpi-head"><span>${esc(ta.ctxHeavyKpi)}</span></div>
+          <div class="t3lui-ta-kpi-val">${cs.heavySessionCount}</div>
+          <div class="t3lui-ta-kpi-sub">${vm.sessionCount} ${esc(ta.sessionsUnit)}</div>
+        </div>
+      `;
+    }
+    const ctxScale = panel.querySelector('#t3lui-ta-ctx-scale-chart');
+    if (ctxScale) {
+      ctxScale.innerHTML = renderHistogramHtml(vm.contextStats.promptBuckets, vm.contextStats.promptMaxCount, ` ${ta.sessionsUnit}`);
+    }
+    const ctxCache = panel.querySelector('#t3lui-ta-ctx-cache-chart');
+    if (ctxCache) {
+      ctxCache.innerHTML = renderHistogramHtml(vm.contextStats.cacheBuckets, vm.contextStats.cacheMaxCount, ` ${ta.sessionsUnit}`);
+    }
+    const ctxHeaviest = panel.querySelector('#t3lui-ta-ctx-heaviest');
+    if (ctxHeaviest) {
+      const list = vm.contextStats.heaviestSessions || [];
+      ctxHeaviest.innerHTML = list.length
+        ? renderCompactSessionsList(list, (s) => `${A.formatCompactToken(s.maxPromptTok)}`)
+        : `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`;
+      ctxHeaviest.querySelectorAll('[data-focus-sid]').forEach((btn) => {
+        btn.addEventListener('click', () => focusSessionInExplorer(btn.getAttribute('data-focus-sid')));
+      });
+    }
+    const ctxLowCache = panel.querySelector('#t3lui-ta-ctx-lowcache');
+    if (ctxLowCache) {
+      const list = vm.contextStats.lowCacheSessions || [];
+      ctxLowCache.innerHTML = list.length
+        ? renderCompactSessionsList(list, (s) => `${s.cacheRatePct.toFixed(1)}% · ${fmtMoney(s.cost)}`)
+        : `<div class="t3lui-ta-sub">${esc(ta.ctxNoLowCache)}</div>`;
+      ctxLowCache.querySelectorAll('[data-focus-sid]').forEach((btn) => {
+        btn.addEventListener('click', () => focusSessionInExplorer(btn.getAttribute('data-focus-sid')));
+      });
     }
 
     // 4. Models / Pools list
@@ -2820,6 +4304,8 @@
   }
 
   async function refreshAllData() {
+    const envId = extractActiveEnvIdFromUrl();
+    if (envId) state.lastEnvId = envId;
     const threadId = extractActiveThreadIdFromUrl();
     if (threadId !== state.threadId) {
       state.threadId = threadId;
@@ -2914,6 +4400,9 @@
   const pollMs = Math.max(1000, Number(config.telemetry?.pollIntervalMs || 2000));
   const dataTimer = setInterval(() => {
     void refreshAllData();
+    if (state.analyticsActive && state.taUi?.activeTab === 'requests' && Math.floor(Date.now() / 60_000) !== lastBlockRenderMinute) {
+      void fetchTokenAnalyticsData();
+    }
   }, pollMs);
 
   cleanups.push(() => {

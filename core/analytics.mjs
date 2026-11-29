@@ -5,6 +5,7 @@ import {
   getAntigravityConversationDirs,
   getPluginAnalyticsCachePath,
   getT3ModelRatesPath,
+  getT3SettingsPath,
   getT3StateDbPath,
   getT3UsageScanCachePath
 } from './paths.mjs';
@@ -27,8 +28,11 @@ try {
   DatabaseSync = null;
 }
 
-const ANALYTICS_INDEX_VERSION = 1;
+const ANALYTICS_INDEX_VERSION = 5;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const BUILTIN_SLASH_CMDS = new Set(['model', 'effort', 'clear', 'help', 'status', 'exit', 'quit']);
+const KNOWN_VENDOR_SLASH_RE = /^(openai|anthropic|google|gemini|xai)\//i;
+const KNOWN_VENDOR_DOT_RE = /^(openai|anthropic)\./i;
 
 const MODEL_SLUG_LABELS = {
   'gemini-3-pro': 'Gemini 3 Pro',
@@ -44,21 +48,20 @@ const MODEL_SLUG_LABELS = {
   'gpt-oss-120b': 'GPT-OSS 120B'
 };
 
-// Conservative per-token USD fallback table when usage-model-rates.json lacks an internal alias
-const FALLBACK_RATE_RULES = [
-  { re: /claude-fable/i, rate: { inPerTok: 8e-6, outPerTok: 4e-5, crPerTok: 2e-7, cwPerTok: 1e-5 } },
-  { re: /claude-opus-5-5/i, rate: { inPerTok: 4e-6, outPerTok: 2e-5, crPerTok: 2e-7, cwPerTok: 5e-6 } },
-  { re: /claude-opus/i, rate: { inPerTok: 5e-6, outPerTok: 2.5e-5, crPerTok: 5e-7, cwPerTok: 6.25e-6 } },
-  { re: /claude-sonnet/i, rate: { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 1e-7, cwPerTok: 2.5e-6 } },
-  { re: /claude-haiku/i, rate: { inPerTok: 8e-7, outPerTok: 4e-6, crPerTok: 8e-8, cwPerTok: 1e-6 } },
-  { re: /gpt-6(?:\.\d+)?-astra/i, rate: { inPerTok: 8e-6, outPerTok: 4e-5, crPerTok: 4e-7, cwPerTok: 1e-5 } },
-  { re: /gpt-6(?:\.\d+)?-sol/i, rate: { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 1e-7, cwPerTok: 2.5e-6 } },
-  { re: /gpt-6(?:\.\d+)?-terra/i, rate: { inPerTok: 1e-6, outPerTok: 5e-6, crPerTok: 5e-8, cwPerTok: 1.25e-6 } },
-  { re: /gpt-6(?:\.\d+)?-luna|codex-mini|flash|mini|nano/i, rate: { inPerTok: 1e-7, outPerTok: 5e-7, crPerTok: 1e-8, cwPerTok: 1.25e-7 } },
-  { re: /codex-auto-review/i, rate: { inPerTok: 1e-6, outPerTok: 5e-6, crPerTok: 5e-8, cwPerTok: 1.25e-6 } },
-  { re: /gemini|orchestrator/i, rate: { inPerTok: 1.25e-6, outPerTok: 1e-5, crPerTok: 1.25e-7, cwPerTok: 1.56e-6 } },
-  { re: /gpt-5|gpt-4|o3|o1|grok/i, rate: { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 2e-7, cwPerTok: 2.5e-6 } }
-];
+const AG_ORCHESTRATOR_RATE_MODELS = new Map([
+  ['orchestrator (neon)', 'gemini/gemini-4-neon'],
+  ['orchestrator (carbon)', 'gemini/gemini-4-carbon'],
+  ['orchestrator (argon)', 'gemini/gemini-4-argon'],
+  ['gemini 4 hydrogen (orchestrator)', 'gemini/gemini-4-hydrogen']
+]);
+
+const STANDARD_RATE_FALLBACKS = new Map([
+  ['gemini-4-hydrogen', { inPerTok: 1.5e-6, outPerTok: 7.5e-6, crPerTok: 7.5e-8, cwPerTok: 0 }],
+  ['gemini-4-neon', { inPerTok: 3e-6, outPerTok: 15e-6, crPerTok: 1.5e-7, cwPerTok: 0 }],
+  ['gemini-4-carbon', { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 1e-7, cwPerTok: 0 }],
+  ['gemini-4-argon', { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 1e-7, cwPerTok: 0 }],
+  ['gpt-6.2-sol', { inPerTok: 2e-6, outPerTok: 1e-5, crPerTok: 1e-7, cwPerTok: 2.5e-6 }]
+]);
 
 let ratesCache = { path: '', sig: '', index: null };
 let diskIndexMemory = null;
@@ -157,27 +160,65 @@ export function normalizeProjectInfo(rawPathOrUri, fallbackTitle = '') {
   return { projectKey: '__unassigned__', projectName: 'Unassigned', projectPath: '' };
 }
 
-function normalizeRateEntry(raw) {
+function parseRateTier(raw, suffix = '') {
   if (!raw || typeof raw !== 'object') return null;
-  const inPerTok = Number(raw.input_cost_per_token);
-  const outPerTok = Number(raw.output_cost_per_token);
-  if (!Number.isFinite(inPerTok) && !Number.isFinite(outPerTok)) return null;
-  const safeIn = Number.isFinite(inPerTok) && inPerTok >= 0 ? inPerTok : 0;
-  const safeOut = Number.isFinite(outPerTok) && outPerTok >= 0 ? outPerTok : 0;
-  const crRaw = Number(raw.cache_read_input_token_cost);
-  const cwRaw = Number(raw.cache_creation_input_token_cost);
+  const inRaw = raw[`input_cost_per_token${suffix}`];
+  const outRaw = raw[`output_cost_per_token${suffix}`];
+  const hasIn = inRaw !== null && inRaw !== undefined && Number.isFinite(Number(inRaw));
+  const hasOut = outRaw !== null && outRaw !== undefined && Number.isFinite(Number(outRaw));
+  if (!hasIn && !hasOut) return null;
+  const safeIn = hasIn && Number(inRaw) >= 0 ? Number(inRaw) : 0;
+  const safeOut = hasOut && Number(outRaw) >= 0 ? Number(outRaw) : 0;
+  const crRaw = raw[`cache_read_input_token_cost${suffix}`];
+  const cwRaw = raw[`cache_creation_input_token_cost${suffix}`];
+  const hasCr = crRaw !== null && crRaw !== undefined && Number.isFinite(Number(crRaw));
+  const hasCw = cwRaw !== null && cwRaw !== undefined && Number.isFinite(Number(cwRaw));
   return {
     inPerTok: safeIn,
     outPerTok: safeOut,
-    crPerTok: Number.isFinite(crRaw) && crRaw >= 0 ? crRaw : safeIn * 0.1,
-    cwPerTok: Number.isFinite(cwRaw) && cwRaw >= 0 ? cwRaw : safeIn * 1.25
+    crPerTok: hasCr && Number(crRaw) >= 0 ? Number(crRaw) : safeIn * 0.1,
+    cwPerTok: hasCw && Number(cwRaw) >= 0 ? Number(cwRaw) : 0
   };
 }
 
-export function buildModelRatesIndex(rawDoc) {
+function normalizeRateEntry(raw) {
+  const base = parseRateTier(raw, '');
+  if (!base) return null;
+  return {
+    ...base,
+    priority: parseRateTier(raw, '_priority'),
+    above200k: parseRateTier(raw, '_above_200k_tokens'),
+    above200kPriority: parseRateTier(raw, '_above_200k_tokens_priority'),
+    above272k: parseRateTier(raw, '_above_272k_tokens'),
+    above272kPriority: parseRateTier(raw, '_above_272k_tokens_priority')
+  };
+}
+
+function normalizeOverrideEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const inM = Number(raw.inputCostPerMillionTokens);
+  const outM = Number(raw.outputCostPerMillionTokens);
+  if (!Number.isFinite(inM) && !Number.isFinite(outM)) return null;
+  const inPerTok = Number.isFinite(inM) && inM >= 0 ? inM / 1e6 : 0;
+  const outPerTok = Number.isFinite(outM) && outM >= 0 ? outM / 1e6 : 0;
+  const crRaw = raw.cacheReadCostPerMillionTokens;
+  const cwRaw = raw.cacheWriteCostPerMillionTokens;
+  const hasCr = crRaw !== null && crRaw !== undefined && Number.isFinite(Number(crRaw));
+  const hasCw = cwRaw !== null && cwRaw !== undefined && Number.isFinite(Number(cwRaw));
+  return {
+    inPerTok,
+    outPerTok,
+    crPerTok: hasCr && Number(crRaw) >= 0 ? Number(crRaw) / 1e6 : inPerTok * 0.1,
+    cwPerTok: hasCw && Number(cwRaw) >= 0 ? Number(cwRaw) / 1e6 : 0
+  };
+}
+
+export function buildModelRatesIndex(rawDoc, userSettings = null) {
   const doc = rawDoc?.document && typeof rawDoc.document === 'object' ? rawDoc.document : rawDoc || {};
   const exactMap = new Map();
   const tailMap = new Map();
+  const overridesMap = new Map();
+  const aliasesMap = new Map();
 
   for (const [key, val] of Object.entries(doc)) {
     if (!key || key === 'sample_spec') continue;
@@ -185,88 +226,204 @@ export function buildModelRatesIndex(rawDoc) {
     if (!rate) continue;
     const lower = key.toLowerCase();
     exactMap.set(lower, rate);
-    const slashIdx = lower.lastIndexOf('/');
-    const tail = slashIdx >= 0 ? lower.slice(slashIdx + 1) : lower;
-    if (tail && !tailMap.has(tail)) {
-      tailMap.set(tail, rate);
+    if (KNOWN_VENDOR_SLASH_RE.test(lower)) {
+      const tail = lower.replace(KNOWN_VENDOR_SLASH_RE, '');
+      if (tail && !tailMap.has(tail)) tailMap.set(tail, rate);
+    } else if (KNOWN_VENDOR_DOT_RE.test(lower)) {
+      const tail = lower.replace(KNOWN_VENDOR_DOT_RE, '');
+      if (tail && !tailMap.has(tail)) tailMap.set(tail, rate);
     }
   }
-  return { exactMap, tailMap };
+
+  if (userSettings && typeof userSettings === 'object') {
+    for (const [k, v] of Object.entries(userSettings.usagePriceOverrides || {})) {
+      const key = String(k || '').trim().toLowerCase();
+      const entry = normalizeOverrideEntry(v);
+      if (key && entry) overridesMap.set(key, entry);
+    }
+    for (const [k, v] of Object.entries(userSettings.usageModelAliases || {})) {
+      const src = String(k || '').trim().toLowerCase();
+      const dst = String(v || '').trim().toLowerCase();
+      if (src && dst && src !== dst) aliasesMap.set(src, dst);
+    }
+  }
+
+  return { exactMap, tailMap, overridesMap, aliasesMap };
 }
 
-export function loadModelRates(customPath = null) {
-  const ratesPath = customPath || getT3ModelRatesPath();
-  const sig = getFileSig(ratesPath);
-  if (!sig) return { exactMap: new Map(), tailMap: new Map() };
+export function loadModelRates(customRatesPath = null, customSettingsPath = null) {
+  const ratesPath = customRatesPath || getT3ModelRatesPath();
+  const settingsPath = customSettingsPath || (customRatesPath ? '' : getT3SettingsPath());
+  const sig = `${getFileSig(ratesPath)}||${settingsPath ? getFileSig(settingsPath) : ''}`;
+  if (!sig || sig === '||') {
+    return { exactMap: new Map(), tailMap: new Map(), overridesMap: new Map(), aliasesMap: new Map() };
+  }
   if (ratesCache.path === ratesPath && ratesCache.sig === sig && ratesCache.index) {
     return ratesCache.index;
   }
+  let rawDoc = {};
   try {
-    const raw = JSON.parse(fs.readFileSync(ratesPath, 'utf8'));
-    const index = buildModelRatesIndex(raw);
-    ratesCache = { path: ratesPath, sig, index };
-    return index;
+    if (fs.existsSync(ratesPath)) rawDoc = JSON.parse(fs.readFileSync(ratesPath, 'utf8'));
   } catch {
-    return { exactMap: new Map(), tailMap: new Map() };
+    rawDoc = {};
   }
+  let userSettings = null;
+  try {
+    if (settingsPath && fs.existsSync(settingsPath)) {
+      userSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    }
+  } catch {
+    userSettings = null;
+  }
+  const index = buildModelRatesIndex(rawDoc, userSettings);
+  ratesCache = { path: ratesPath, sig, index };
+  return index;
+}
+
+function applyAliases(nameLower, aliasesMap) {
+  if (!aliasesMap || aliasesMap.size === 0) return nameLower;
+  let cur = nameLower;
+  const visited = new Set([cur]);
+  for (let i = 0; i < 4; i++) {
+    const next = aliasesMap.get(cur);
+    if (!next || visited.has(next)) break;
+    visited.add(next);
+    cur = next;
+  }
+  return cur;
 }
 
 export function resolveModelRate(modelName, rateModelName, ratesIndex) {
-  const candidates = [];
+  const aliasesMap = ratesIndex?.aliasesMap;
+  const overridesMap = ratesIndex?.overridesMap;
+  const exactMap = ratesIndex?.exactMap;
+  const tailMap = ratesIndex?.tailMap;
+
+  const lookupExact = (key) => {
+    if (!key) return null;
+    if (overridesMap?.has(key)) return { rate: overridesMap.get(key), fallback: false };
+    if (exactMap?.has(key)) return { rate: exactMap.get(key), fallback: false };
+    return null;
+  };
+
+  const bareCandidates = [];
   for (const raw of [rateModelName, modelName]) {
     if (!raw || typeof raw !== 'string') continue;
-    const lower = raw.trim().toLowerCase();
-    if (!lower) continue;
-    candidates.push(lower);
-    const slashIdx = lower.lastIndexOf('/');
-    const tail = slashIdx >= 0 ? lower.slice(slashIdx + 1) : lower;
-    candidates.push(tail);
-    const noAuto = tail.replace(/^auto-/, '');
-    candidates.push(noAuto);
-    const stripped = noAuto
-      .replace(/\s*\((high|medium|low|thinking)\)$/i, '')
-      .replace(/-(relays?|thinking|high|medium|low|xhigh|max)$/i, '')
-      .trim()
-      .replace(/\s+/g, '-');
-    candidates.push(stripped);
-  }
+    const origLower = raw.trim().toLowerCase();
+    if (!origLower) continue;
+    const aliased = applyAliases(origLower, aliasesMap);
 
-  for (const c of candidates) {
-    if (ratesIndex?.exactMap?.has(c)) return { rate: ratesIndex.exactMap.get(c), fallback: false };
-    if (ratesIndex?.tailMap?.has(c)) return { rate: ratesIndex.tailMap.get(c), fallback: false };
-  }
+    // 1. Exact check on override/official rates before touching prefixes
+    const directHit = lookupExact(aliased) || (aliased !== origLower ? lookupExact(origLower) : null);
+    if (directHit) return directHit;
 
-  for (const c of candidates) {
-    for (const rule of FALLBACK_RATE_RULES) {
-      if (rule.re.test(c)) return { rate: rule.rate, fallback: true };
+    // 2. If name contains '/', only known vendor prefixes may strip to standard base name.
+    //    Third-party relay/router prefixes (e.g. group/, auto/, claude-0-3/) stay unpriced unless explicitly overridden/aliased.
+    for (const candidate of aliased !== origLower ? [aliased, origLower] : [origLower]) {
+      if (candidate.includes('/')) {
+        if (KNOWN_VENDOR_SLASH_RE.test(candidate)) {
+          bareCandidates.push(candidate.replace(KNOWN_VENDOR_SLASH_RE, ''));
+        }
+      } else {
+        bareCandidates.push(candidate);
+      }
     }
   }
-  return { rate: null, fallback: true };
+
+  const expanded = [];
+  for (const c of bareCandidates) {
+    if (!c) continue;
+    expanded.push(c);
+    const stripped = c
+      .replace(/\s*\((high|medium|low|extra|thinking)\)$/i, '')
+      .replace(/-(thinking|high|medium|low|xhigh|max|n)$/i, '')
+      .trim()
+      .replace(/\s+/g, '-');
+    if (stripped && stripped !== c) expanded.push(stripped);
+  }
+
+  for (const c of expanded) {
+    const exactHit = lookupExact(c);
+    if (exactHit) return exactHit;
+    if (tailMap?.has(c)) return { rate: tailMap.get(c), fallback: false };
+  }
+
+  const fallbackKey = expanded.find((candidate) => STANDARD_RATE_FALLBACKS.has(candidate));
+  return { rate: STANDARD_RATE_FALLBACKS.get(fallbackKey) || null, fallback: true };
 }
 
-export function computeCallCostAndSavings(tokens, rate, reportedCostUsd = null) {
+function resolveAntigravityRate(call, ratesIndex) {
+  const model = call.model.toLowerCase().trim();
+  const orchestratorModel = AG_ORCHESTRATOR_RATE_MODELS.get(model);
+  if (orchestratorModel) return resolveModelRate(orchestratorModel, '', ratesIndex).rate;
+
+  const slug = call.rateKey?.toLowerCase().trim();
+  const publicGemini = slug?.match(/^gemini-4-(?:hydrogen|neon|carbon|argon)(?=-(?:low|medium|high|xhigh)$|$)/)?.[0];
+  return resolveModelRate(call.model, publicGemini ? `gemini/${publicGemini}` : call.rateKey, ratesIndex).rate;
+}
+
+export function selectRateTierForCall(rate, tokens, options = {}) {
+  if (!rate || typeof rate !== 'object') return null;
+  const inTok = Math.max(0, Number(tokens?.inTok || 0));
+  const crTok = Math.max(0, Number(tokens?.crTok || 0));
+  const cwTok = Math.max(0, Number(tokens?.cwTok || 0));
+  const promptTok = inTok + crTok + cwTok;
+  const speed = options?.speed;
+  const isFast = speed === 1 || speed === true || speed === 'fast' || speed === 'priority';
+
+  if (promptTok > 272_000 && (rate.above272k || rate.above272kPriority)) {
+    return (isFast && rate.above272kPriority) || rate.above272k || rate;
+  }
+  if (promptTok > 200_000 && (rate.above200k || rate.above200kPriority)) {
+    return (isFast && rate.above200kPriority) || rate.above200k || rate;
+  }
+  if (isFast && rate.priority) {
+    return rate.priority;
+  }
+  return rate;
+}
+
+export function computeCallCostAndSavings(tokens, rate, reportedCostUsd = null, options = {}) {
   const inTok = Math.max(0, Number(tokens?.inTok || 0));
   const crTok = Math.max(0, Number(tokens?.crTok || 0));
   const cwTok = Math.max(0, Number(tokens?.cwTok || 0));
   const outTok = Math.max(0, Number(tokens?.outTok || 0));
+  const speed = options?.speed;
+  const isFast = speed === 1 || speed === true || speed === 'fast' || speed === 'priority';
 
   const reported = Number(reportedCostUsd);
   const hasReported = Number.isFinite(reported) && reported > 0;
+  const tier = selectRateTierForCall(rate, { inTok, crTok, cwTok }, { speed });
 
-  if (!rate) {
+  if (!tier) {
     return {
       costUsd: hasReported ? reported : 0,
       saveUsd: 0,
-      unpriced: hasReported ? 0 : 1
+      unpriced: hasReported ? 0 : Math.max(1, Number(tokens?.calls || 1)),
+      isFast,
+      breakdown: { inCost: 0, crCost: 0, cwCost: 0, outCost: 0 }
     };
   }
 
-  const calcCost = inTok * rate.inPerTok + crTok * rate.crPerTok + cwTok * rate.cwPerTok + outTok * rate.outPerTok;
-  const saveUsd = crTok * Math.max(0, rate.inPerTok - rate.crPerTok);
+  const inCost = inTok * tier.inPerTok;
+  const crCost = crTok * tier.crPerTok;
+  const cwCost = cwTok * tier.cwPerTok;
+  const outCost = outTok * tier.outPerTok;
+  const calcCost = inCost + crCost + cwCost + outCost;
+  const saveUsd = crTok * Math.max(0, tier.inPerTok - tier.crPerTok);
+  const scale = hasReported && calcCost > 0 ? reported / calcCost : 1;
+
   return {
     costUsd: hasReported ? reported : calcCost,
     saveUsd,
-    unpriced: 0
+    unpriced: 0,
+    isFast,
+    breakdown: {
+      inCost: inCost * scale,
+      crCost: crCost * scale,
+      cwCost: cwCost * scale,
+      outCost: outCost * scale
+    }
   };
 }
 
@@ -305,30 +462,39 @@ export function loadT3ThreadMetadataIndex(customStateDbPath = null) {
 
       const registerThread = (row) => {
         if (!row?.thread_id) return;
+        const prev = byThreadId.get(row.thread_id);
         const proj = row.project_id ? projectsById.get(row.project_id) : null;
         const meta = {
           threadId: row.thread_id,
-          title: String(row.title || '').trim(),
-          projectKey: proj?.projectKey || '__unassigned__',
-          projectName: proj?.projectName || 'Unassigned',
-          provider: row.default_provider || row.provider || ''
+          title: String(row.title || '').trim() || prev?.title || '',
+          projectKey: proj?.projectKey || prev?.projectKey || '__unassigned__',
+          projectName: proj?.projectName || prev?.projectName || 'Unassigned',
+          provider: row.default_provider || row.provider || prev?.provider || '',
+          isDeleted: Boolean(row.deleted_at) || Boolean(prev?.isDeleted)
         };
         byThreadId.set(row.thread_id, meta);
 
         const uuidMatch = String(row.thread_id).match(UUID_RE);
-        if (uuidMatch && !byNativeId.has(uuidMatch[0])) {
+        if (uuidMatch) {
           byNativeId.set(uuidMatch[0], meta);
         }
         const activePt = String(row.active_provider_thread_id || '');
         const activeUuid = activePt.match(UUID_RE)?.[0];
-        if (activeUuid && !byNativeId.has(activeUuid)) {
+        if (activeUuid) {
           byNativeId.set(activeUuid, meta);
         }
       };
 
       for (const table of ['orchestration_v2_projection_threads', 'projection_threads']) {
         try {
-          const rows = db.prepare(`SELECT thread_id, project_id, title ${table.startsWith('orchestration_v2') ? ', default_provider, active_provider_thread_id' : ''} FROM ${table}`).all();
+          const colsInfo = db.prepare(`PRAGMA table_info(${table})`).all();
+          if (!colsInfo || colsInfo.length === 0) continue;
+          const colNames = new Set(colsInfo.map((c) => c.name));
+          const selectCols = ['thread_id', 'project_id', 'title'];
+          for (const opt of ['default_provider', 'active_provider_thread_id', 'deleted_at']) {
+            if (colNames.has(opt)) selectCols.push(opt);
+          }
+          const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM ${table}`).all();
           for (const r of rows) registerThread(r);
         } catch {
           // table may not exist
@@ -385,12 +551,122 @@ export function loadT3ThreadMetadataIndex(customStateDbPath = null) {
   return { byNativeId, byThreadId, projectsById };
 }
 
+/**
+ * Sum active coding duration across call timestamps, capping idle gaps > 10 minutes to 60s.
+ */
+export function computeActiveDurationMs(tsList = []) {
+  if (!Array.isArray(tsList) || tsList.length === 0) return 0;
+  const sorted = tsList.filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return 60_000;
+  const MAX_IDLE_GAP_MS = 10 * 60_000;
+  let total = 60_000;
+  for (let i = 1; i < sorted.length; i++) {
+    const gap = sorted[i] - sorted[i - 1];
+    if (gap > 0 && gap <= MAX_IDLE_GAP_MS) {
+      total += gap;
+    } else if (gap > MAX_IDLE_GAP_MS) {
+      total += 60_000;
+    }
+  }
+  return total;
+}
+
+function addCountToMapObj(obj, key, delta = 1) {
+  if (!key) return;
+  obj[key] = (obj[key] || 0) + delta;
+}
+
+/**
+ * Aggregate tool calls, skill invocations, and message counts per threadId from T3 statev2.sqlite.
+ */
+export function loadT3TurnActivityIndex(customStateDbPath = null) {
+  const dbPath = customStateDbPath || getT3StateDbPath();
+  const byThreadId = new Map();
+  if (!DatabaseSync || !fs.existsSync(dbPath)) return byThreadId;
+
+  try {
+    withReadOnlyDb(dbPath, (db) => {
+      const hasTable = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_turn_items'")
+        .get();
+      if (!hasTable) return;
+
+      const rows = db
+        .prepare(
+          `SELECT thread_id, type, payload_json
+           FROM orchestration_v2_projection_turn_items
+           WHERE type IN ('command_execution', 'file_change', 'file_search', 'web_search', 'dynamic_tool', 'user_message', 'assistant_message')`
+        )
+        .all();
+
+      const getBucket = (tid) => {
+        let b = byThreadId.get(tid);
+        if (!b) {
+          b = { messageCount: 0, toolTotal: 0, tools: {}, skills: {} };
+          byThreadId.set(tid, b);
+        }
+        return b;
+      };
+
+      for (const r of rows) {
+        if (!r?.thread_id || !r?.payload_json) continue;
+        const b = getBucket(r.thread_id);
+        if (r.type === 'user_message') {
+          b.messageCount += 1;
+          const obj = safeJsonParse(r.payload_json, null);
+          const txt = String(obj?.text || obj?.content || '').trim();
+          const sm = txt.match(/^\/([a-z0-9_-]{2,32})\b/i);
+          if (sm && !BUILTIN_SLASH_CMDS.has(sm[1].toLowerCase())) {
+            addCountToMapObj(b.skills, sm[1].toLowerCase(), 1);
+          }
+          continue;
+        }
+        if (r.type === 'assistant_message') {
+          b.messageCount += 1;
+          continue;
+        }
+        const obj = safeJsonParse(r.payload_json, null);
+        if (!obj) continue;
+
+        if (r.type === 'command_execution') {
+          if (obj.title === 'Workspace ready' && obj.input === 'Preparing workspace') continue;
+          addCountToMapObj(b.tools, 'exec_command', 1);
+          b.toolTotal += 1;
+        } else if (r.type === 'file_change' || r.type === 'file_search' || r.type === 'web_search') {
+          addCountToMapObj(b.tools, r.type, 1);
+          b.toolTotal += 1;
+        } else if (r.type === 'dynamic_tool') {
+          const rawName = String(obj.toolName || obj.name || obj.title || 'dynamic_tool')
+            .replace(/^Run\s+/i, '')
+            .trim();
+          if (rawName) {
+            addCountToMapObj(b.tools, rawName, 1);
+            b.toolTotal += 1;
+          }
+          const inText = obj.input ? JSON.stringify(obj.input) : '';
+          const skMatch = inText.match(/skills[\\/]([a-z0-9][a-z0-9_-]{1,48})[\\/]SKILL\.md/i);
+          if (skMatch?.[1]) {
+            addCountToMapObj(b.skills, skMatch[1], 1);
+          }
+        }
+      }
+    });
+  } catch {
+    // ignore read error on turn items
+  }
+
+  return byThreadId;
+}
+
 function inspectStepMetadata(metaBuf, isToolStep) {
   let ts = 0;
   let isExitPlan = false;
   let hasMemoryPath = false;
+  let toolName = '';
+  let skillName = '';
   if (!(metaBuf instanceof Uint8Array) || metaBuf.length === 0) {
-    return { ts, isExitPlan, hasMemoryPath };
+    return { ts, isExitPlan, hasMemoryPath, toolName, skillName };
   }
   let toolChecked = !isToolStep;
   for (const fld of parseProtoAll(metaBuf, true)) {
@@ -409,12 +685,15 @@ function inspectStepMetadata(metaBuf, isToolStep) {
           tArgsText = decodeUtf8(tcFld.buf);
         }
       }
-      if (tName === 'exit_plan_mode') isExitPlan = true;
+      toolName = String(tName || '').trim();
+      if (toolName === 'exit_plan_mode') isExitPlan = true;
       if (tArgsText && /memory\.md/i.test(tArgsText)) hasMemoryPath = true;
+      const skMatch = tArgsText ? tArgsText.match(/skills[\\/]([a-z0-9][a-z0-9_-]{1,48})[\\/]SKILL\.md/i) : null;
+      if (skMatch?.[1]) skillName = skMatch[1];
     }
     if (ts > 0 && toolChecked) break;
   }
-  return { ts, isExitPlan, hasMemoryPath };
+  return { ts, isExitPlan, hasMemoryPath, toolName, skillName };
 }
 
 function classifyAgPool({ label = '', slug = '', modelEnum = '', usedClaude = '', apiProvider = 0 } = {}) {
@@ -497,12 +776,18 @@ function parseAntigravityDbRaw(dbPath, mtimeMs) {
     const stepTs = new Map();
     const stepByIdx = new Map();
     const compactionIndices = new Set();
+    const tools = {};
+    const skills = {};
+    let messageCount = 0;
     try {
       const steps = db.prepare('SELECT idx, step_type, metadata FROM steps ORDER BY idx ASC').all();
       for (const s of steps) {
-        const { ts, isExitPlan, hasMemoryPath } = inspectStepMetadata(s.metadata, s.step_type === 132);
+        const { ts, isExitPlan, hasMemoryPath, toolName, skillName } = inspectStepMetadata(s.metadata, s.step_type === 132);
         if (ts > 0) stepTs.set(s.idx, ts);
         if (s.step_type === 23) compactionIndices.add(s.idx);
+        if (s.step_type === 15 || s.step_type === 14) messageCount += 1;
+        if (toolName) addCountToMapObj(tools, toolName, 1);
+        if (skillName) addCountToMapObj(skills, skillName, 1);
         stepByIdx.set(s.idx, { stepType: s.step_type, isExitPlan, hasMemoryPath });
       }
     } catch {
@@ -612,6 +897,8 @@ function parseAntigravityDbRaw(dbPath, mtimeMs) {
           Number(getProtoField(streamMap, 1)?.v || 0) + Number(getProtoField(streamMap, 2)?.v || 0) / 1e9;
 
         calls.push({
+          requestId: String(kv.request_id || '').trim(),
+          cascadeId: String(kv.cascade_id || '').trim(),
           tsMs: tsSec * 1000,
           model,
           rateKey,
@@ -635,7 +922,10 @@ function parseAntigravityDbRaw(dbPath, mtimeMs) {
       parentId: derivedParentId || '',
       rootId: trajRootId || '',
       workspaceUri: trajWorkspaceUri || '',
-      calls
+      calls,
+      tools,
+      skills,
+      messageCount
     };
   });
 }
@@ -804,6 +1094,128 @@ function computeAgDirsSig(agDirs) {
 }
 
 /**
+ * Group recent calls into per-provider 5-hour windows starting at the first call in each window.
+ */
+export function buildFiveHourBlocks(recentEvents = [], nowMs = Date.now()) {
+  if (!Array.isArray(recentEvents) || recentEvents.length === 0) return [];
+  const byProvider = new Map();
+  for (const ev of recentEvents) {
+    if (!ev || !Number.isFinite(ev.tsMs) || ev.tsMs <= 0 || ev.tsMs > nowMs) continue;
+    const prov = ev.provider || 'other';
+    let arr = byProvider.get(prov);
+    if (!arr) {
+      arr = [];
+      byProvider.set(prov, arr);
+    }
+    arr.push(ev);
+  }
+
+  const allBlocks = [];
+  const FIVE_H_MS = 5 * 3_600_000;
+
+  for (const [provider, events] of byProvider.entries()) {
+    events.sort((a, b) => a.tsMs - b.tsMs);
+    let cur = null;
+    const flush = () => {
+      if (!cur) return;
+      const models = [...cur.models.entries()];
+      const topModels = models.sort((a, b) => b[1].score - a[1].score).slice(0, 3).map(([model]) => model);
+      allBlocks.push({
+        id: cur.id,
+        provider: cur.provider,
+        date: cur.date,
+        startMs: cur.startMs,
+        endMs: cur.endMs,
+        lastCallMs: cur.lastCallMs,
+        isActive: cur.isActive,
+        calls: cur.calls,
+        inTok: cur.inTok,
+        crTok: cur.crTok,
+        cwTok: cur.cwTok,
+        outTok: cur.outTok,
+        thTok: cur.thTok,
+        w: cur.w,
+        cost: cur.cost,
+        inCost: cur.inCost,
+        crCost: cur.crCost,
+        cwCost: cur.cwCost,
+        outCost: cur.outCost,
+        fastCalls: cur.fastCalls,
+        save: cur.save,
+        unpriced: cur.unpriced,
+        topModels,
+        modelCosts: models
+          .map(([model, { calls, cost, unpriced }]) => ({ model, calls, cost, unpriced }))
+          .sort((a, b) => b.cost - a.cost || b.calls - a.calls || a.model.localeCompare(b.model))
+      });
+      cur = null;
+    };
+
+    for (const ev of events) {
+      if (!cur || ev.tsMs >= cur.endMs) {
+        flush();
+        const startMs = ev.tsMs;
+        const endMs = startMs + FIVE_H_MS;
+        cur = {
+          id: `${provider}:${startMs}`,
+          provider,
+          date: toLocalDateStr(startMs),
+          startMs,
+          endMs,
+          lastCallMs: ev.tsMs,
+          isActive: nowMs >= startMs && nowMs < endMs,
+          calls: 0,
+          inTok: 0,
+          crTok: 0,
+          cwTok: 0,
+          outTok: 0,
+          thTok: 0,
+          w: 0,
+          cost: 0,
+          inCost: 0,
+          crCost: 0,
+          cwCost: 0,
+          outCost: 0,
+          fastCalls: 0,
+          save: 0,
+          unpriced: 0,
+          models: new Map()
+        };
+      }
+      cur.calls += Number(ev.calls || 1);
+      cur.inTok += Number(ev.inTok || 0);
+      cur.crTok += Number(ev.crTok || 0);
+      cur.cwTok += Number(ev.cwTok || 0);
+      cur.outTok += Number(ev.outTok || 0);
+      cur.thTok += Number(ev.thTok || 0);
+      cur.w += Number(ev.weighted || 0);
+      cur.cost += Number(ev.costUsd || 0);
+      cur.inCost += Number(ev.inCost || 0);
+      cur.crCost += Number(ev.crCost || 0);
+      cur.cwCost += Number(ev.cwCost || 0);
+      cur.outCost += Number(ev.outCost || 0);
+      cur.fastCalls += Number(ev.fastCalls || 0);
+      cur.save += Number(ev.saveUsd || 0);
+      cur.unpriced += Number(ev.unpriced || 0);
+      if (ev.tsMs > cur.lastCallMs) cur.lastCallMs = ev.tsMs;
+      if (ev.model) {
+        const metrics = cur.models.get(ev.model) || { calls: 0, cost: 0, unpriced: 0, score: 0 };
+        const cost = Number(ev.costUsd || 0);
+        metrics.calls += Number(ev.calls || 1);
+        metrics.cost += cost;
+        metrics.unpriced += Number(ev.unpriced || 0);
+        metrics.score += cost + (Number(ev.inTok || 0) + Number(ev.outTok || 0)) * 1e-9;
+        cur.models.set(ev.model, metrics);
+      }
+    }
+    flush();
+  }
+
+  allBlocks.sort((a, b) => b.startMs - a.startMs);
+  return allBlocks;
+}
+
+/**
  * Aggregate all local read-only telemetry & usage sources with incremental caching.
  */
 export function getTokenAnalyticsSnapshot(options = {}) {
@@ -812,6 +1224,9 @@ export function getTokenAnalyticsSnapshot(options = {}) {
   const nowMs = Number(options.nowMs || Date.now());
   const cachePath = options.cachePath || getPluginAnalyticsCachePath();
   const modelRatesPath = options.modelRatesPath || getT3ModelRatesPath();
+  const settingsPath = options.settingsPath !== undefined
+    ? options.settingsPath
+    : options.modelRatesPath ? '' : getT3SettingsPath();
   const stateDbPath = options.stateDbPath || getT3StateDbPath();
   const scanCachePath = options.usageScanCachePath || getT3UsageScanCachePath();
   const agDirs = options.antigravityDirs || getAntigravityConversationDirs();
@@ -819,6 +1234,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
   const snapshotKey = [
     cachePath,
     getFileSig(modelRatesPath),
+    settingsPath ? getFileSig(settingsPath) : '',
     getFileSig(stateDbPath, true),
     getFileSig(scanCachePath),
     computeAgDirsSig(agDirs),
@@ -834,8 +1250,10 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     };
   }
 
-  const ratesIndex = loadModelRates(modelRatesPath);
+  const ratesIndex = loadModelRates(modelRatesPath, settingsPath);
   const t3Meta = loadT3ThreadMetadataIndex(stateDbPath);
+  const t3Activity = loadT3TurnActivityIndex(stateDbPath);
+  const usedTurnActivityThreads = new Set();
 
   const loaded = loadDiskIndex(cachePath);
   const diskIndex = force
@@ -850,6 +1268,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
   const hourlyMap = new Map();
   const sessions = [];
   const burnByPool = {};
+  const recentBlockEvents = [];
+  const blockCutoffMs = nowMs - 14 * 86400_000;
 
   const recordRecentBurn = (poolKey, callTsMs, tokens, weighted, costUsd) => {
     const ageMs = nowMs - callTsMs;
@@ -970,7 +1390,11 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     }
   }
 
-  for (const { dbId, dbPath, mtimeMs } of agFilesById.values()) {
+  const agConversations = [];
+  const agRequests = new Map();
+  let agDuplicateCalls = 0;
+  const agFiles = [...agFilesById.values()].sort((a, b) => b.mtimeMs - a.mtimeMs || a.dbId.localeCompare(b.dbId));
+  for (const { dbId, dbPath, mtimeMs } of agFiles) {
     const sig = getFileSig(dbPath, true);
     if (!sig) continue;
     let parsed = null;
@@ -989,6 +1413,20 @@ export function getTokenAnalyticsSnapshot(options = {}) {
 
     if (!parsed || !Array.isArray(parsed.calls) || parsed.calls.length === 0) continue;
 
+    agConversations.push({ dbId, parsed });
+    for (const call of parsed.calls) {
+      if (!call.requestId) continue;
+      const previous = agRequests.get(call.requestId);
+      if (previous) agDuplicateCalls += 1;
+      const isOrigin = call.cascadeId === dbId;
+      // Forks can carry requests from the original conversation under a new database ID.
+      if (!previous || (isOrigin && !previous.isOrigin)) {
+        agRequests.set(call.requestId, { call, isOrigin });
+      }
+    }
+  }
+
+  for (const { dbId, parsed } of agConversations) {
     const sumInfo = agSummaries.get(dbId);
     const t3Thread = t3Meta.byNativeId.get(dbId) || t3Meta.byThreadId.get(dbId) || null;
     const firstWsUri = sumInfo?.workspaceUris ? sumInfo.workspaceUris.split(',')[0].trim() : '';
@@ -1006,18 +1444,24 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     const scenarioSet = new Set();
     const poolCounts = new Map();
     const activeDates = new Set();
+    const callTimestamps = [];
     let firstTs = Infinity;
     let lastTs = 0;
+    let maxPromptTok = 0;
 
     for (const c of parsed.calls) {
-      const { rate } = resolveModelRate(c.model, c.rateKey, ratesIndex);
-      const { costUsd, saveUsd, unpriced } = computeCallCostAndSavings(c, rate, null);
+      if (c.requestId && agRequests.get(c.requestId)?.call !== c) continue;
+      const rate = resolveAntigravityRate(c, ratesIndex);
+      const { costUsd, saveUsd, unpriced, breakdown } = computeCallCostAndSavings(c, rate, null);
       const weighted = computeWeightedTokens(c);
       const dStr = toLocalDateStr(c.tsMs);
       const hour = new Date(c.tsMs).getHours();
       if (!dStr) continue;
 
       activeDates.add(dStr);
+      callTimestamps.push(c.tsMs);
+      const promptTok = c.inTok + c.crTok;
+      if (promptTok > maxPromptTok) maxPromptTok = promptTok;
       if (c.tsMs < firstTs) firstTs = c.tsMs;
       if (c.tsMs > lastTs) lastTs = c.tsMs;
       modelSet.add(c.model);
@@ -1075,14 +1519,46 @@ export function getTokenAnalyticsSnapshot(options = {}) {
           ? 'antigravity:Argon'
           : 'antigravity:Gemini';
       recordRecentBurn(burnPoolKey, c.tsMs, { ...c, calls: 1 }, weighted, costUsd);
+      if (c.tsMs >= blockCutoffMs && c.tsMs <= nowMs) {
+        recentBlockEvents.push({
+          provider: 'antigravity',
+          tsMs: c.tsMs,
+          model: c.model,
+          calls: 1,
+          inTok: c.inTok,
+          crTok: c.crTok,
+          cwTok: 0,
+          outTok: c.outTok,
+          thTok: c.thTok,
+          weighted,
+          costUsd,
+          inCost: breakdown.inCost,
+          crCost: breakdown.crCost,
+          cwCost: breakdown.cwCost,
+          outCost: breakdown.outCost,
+          fastCalls: 0,
+          saveUsd,
+          unpriced
+        });
+      }
     }
 
+    if (sessTotals.calls === 0) continue;
     const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
     const primaryPool = [...poolCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || 'Antigravity';
+    const act = t3Thread?.threadId ? t3Activity.get(t3Thread.threadId) : null;
+    const agTools = parsed.tools && Object.keys(parsed.tools).length > 0 ? parsed.tools : act?.tools || {};
+    const toolTotal = Object.values(agTools).reduce((a, b) => a + Number(b || 0), 0);
+    const mergedSkills = { ...(parsed.skills || {}) };
+    if (act?.skills) {
+      for (const [k, v] of Object.entries(act.skills)) {
+        if (!mergedSkills[k]) mergedSkills[k] = v;
+      }
+    }
 
     sessions.push({
       id: dbId,
-      threadId: t3Thread?.threadId || null,
+      threadId: t3Thread && !t3Thread.isDeleted ? t3Thread.threadId : null,
       parentId: parentId || null,
       rootId: parsed.rootId || null,
       isSubagent,
@@ -1097,19 +1573,26 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       firstTs: Number.isFinite(firstTs) ? firstTs : mtimeMs,
       lastTs: lastTs || mtimeMs,
       lastDate: toLocalDateStr(lastTs || mtimeMs),
+      activeDurationMs: computeActiveDurationMs(callTimestamps),
       calls: sessTotals.calls,
+      messageCount: Math.max(Number(parsed.messageCount || 0), Number(act?.messageCount || 0), sessTotals.calls),
       inTok: sessTotals.inTok,
       crTok: sessTotals.crTok,
       cwTok: 0,
       outTok: sessTotals.outTok,
       thTok: sessTotals.thTok,
       rsTok: sessTotals.rsTok,
+      maxPromptTok,
+      avgPromptTok: sessTotals.calls > 0 ? Math.round((sessTotals.inTok + sessTotals.crTok) / sessTotals.calls) : 0,
       w: sessTotals.w,
       cost: sessTotals.cost,
       save: sessTotals.save,
       avgTtftSec: sessTotals.ttftN > 0 ? sessTotals.ttftSum / sessTotals.ttftN : null,
       avgTps: sessTotals.streamSecSum > 0.1 && sessTotals.streamOutSum > 0 ? sessTotals.streamOutSum / sessTotals.streamSecSum : null,
-      activeDays: activeDates.size
+      activeDays: activeDates.size,
+      toolTotal,
+      tools: agTools,
+      skills: mergedSkills
     });
   }
 
@@ -1171,12 +1654,13 @@ export function getTokenAnalyticsSnapshot(options = {}) {
         if (inTok + crTok + cwTok + outTok <= 0) continue;
 
         const reportedCost = rec[9] !== null && rec[9] !== undefined ? Number(rec[9]) : null;
+        const speed = Number(rec[10] || 0);
         const rateModel = rec[11] !== null && rec[11] !== undefined ? String(modelsTable[rec[11]] || '') : '';
         const modelCalls = Number(rec[14] || 1) || 1;
 
         const tokens = { inTok, crTok, cwTok, outTok, calls: modelCalls };
         const { rate } = resolveModelRate(model, rateModel, ratesIndex);
-        const { costUsd, saveUsd, unpriced } = computeCallCostAndSavings(tokens, rate, reportedCost);
+        const { costUsd, saveUsd, unpriced, isFast, breakdown } = computeCallCostAndSavings(tokens, rate, reportedCost, { speed });
         const weighted = computeWeightedTokens(tokens);
 
         const t3Thread = t3Meta.byNativeId.get(sessionId) || t3Meta.byThreadId.get(sessionId) || null;
@@ -1217,6 +1701,28 @@ export function getTokenAnalyticsSnapshot(options = {}) {
           }
         });
         recordRecentBurn(provider, tsMs, tokens, weighted, costUsd);
+        if (tsMs >= blockCutoffMs && tsMs <= nowMs) {
+          recentBlockEvents.push({
+            provider,
+            tsMs,
+            model,
+            calls: modelCalls,
+            inTok,
+            crTok,
+            cwTok,
+            outTok,
+            thTok,
+            weighted,
+            costUsd,
+            inCost: breakdown.inCost,
+            crCost: breakdown.crCost,
+            cwCost: breakdown.cwCost,
+            outCost: breakdown.outCost,
+            fastCalls: isFast ? modelCalls : 0,
+            saveUsd,
+            unpriced
+          });
+        }
 
         // Session aggregation key splits main vs subagent files
         const sessKey = isSubagent ? `${sessionId}#${path.basename(filePath, '.jsonl')}` : sessionId;
@@ -1229,7 +1735,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
             (isSubagent ? `Subagent (${path.basename(filePath, '.jsonl').slice(0, 12)})` : `${pool} ${sessionId.slice(0, 8)}`);
           agg = {
             id: sessKey,
-            threadId: t3Thread?.threadId || null,
+            threadId: t3Thread && !t3Thread.isDeleted ? t3Thread.threadId : null,
+            rawThreadId: t3Thread?.threadId || null,
             parentId: isSubagent ? sessionId : hm.parentId || null,
             rootId: isSubagent ? sessionId : null,
             isSubagent,
@@ -1244,6 +1751,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
             firstTs: tsMs,
             lastTs: tsMs,
             activeDates: new Set(),
+            tsList: [],
+            maxPromptTok: 0,
             ...createEmptyTotals()
           };
           scanSessionsAgg.set(sessKey, agg);
@@ -1262,6 +1771,9 @@ export function getTokenAnalyticsSnapshot(options = {}) {
         agg.scenarios.add(scenario);
         agg.modelCounts.set(model, (agg.modelCounts.get(model) || 0) + inTok + outTok);
         agg.activeDates.add(dStr);
+        agg.tsList.push(tsMs);
+        const promptTok = inTok + crTok + cwTok;
+        if (promptTok > agg.maxPromptTok) agg.maxPromptTok = promptTok;
         if (tsMs < agg.firstTs) agg.firstTs = tsMs;
         if (tsMs > agg.lastTs) agg.lastTs = tsMs;
       }
@@ -1270,6 +1782,13 @@ export function getTokenAnalyticsSnapshot(options = {}) {
 
   for (const agg of scanSessionsAgg.values()) {
     const primaryModel = [...agg.modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const actKey = agg.rawThreadId || '';
+    const canAttachAct = Boolean(actKey && !agg.isSubagent && !usedTurnActivityThreads.has(actKey));
+    const act = canAttachAct ? t3Activity.get(actKey) : null;
+    if (act) usedTurnActivityThreads.add(actKey);
+    const tools = act?.tools || {};
+    const toolTotal = Number(act?.toolTotal || 0);
+    const skills = act?.skills || {};
     sessions.push({
       id: agg.id,
       threadId: agg.threadId,
@@ -1287,19 +1806,26 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       firstTs: agg.firstTs,
       lastTs: agg.lastTs,
       lastDate: toLocalDateStr(agg.lastTs),
+      activeDurationMs: computeActiveDurationMs(agg.tsList),
       calls: agg.calls,
+      messageCount: Math.max(Number(act?.messageCount || 0), agg.calls),
       inTok: agg.inTok,
       crTok: agg.crTok,
       cwTok: agg.cwTok,
       outTok: agg.outTok,
       thTok: agg.thTok,
       rsTok: agg.rsTok,
+      maxPromptTok: agg.maxPromptTok,
+      avgPromptTok: agg.calls > 0 ? Math.round((agg.inTok + agg.crTok + agg.cwTok) / agg.calls) : 0,
       w: agg.w,
       cost: agg.cost,
       save: agg.save,
       avgTtftSec: null,
       avgTps: null,
-      activeDays: agg.activeDates.size
+      activeDays: agg.activeDates.size,
+      toolTotal,
+      tools,
+      skills
     });
   }
 
@@ -1312,6 +1838,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     providerCounts[s.provider] = (providerCounts[s.provider] || 0) + 1;
   }
 
+  const blocks = buildFiveHourBlocks(recentBlockEvents, nowMs);
+
   const payload = {
     ok: true,
     generatedAt: nowMs,
@@ -1319,6 +1847,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     cacheHit: !force && agDbParsed === 0 && !dirtyDiskIndex && loaded.fromMemory,
     sources: {
       antigravityDbs: agFilesById.size,
+      antigravityDuplicateCalls: agDuplicateCalls,
       antigravityReused: agDbReused,
       antigravityReparsed: agDbParsed,
       scanCacheFiles: scanFilesCount,
@@ -1329,6 +1858,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     facts: [...factsMap.values()],
     hourly: [...hourlyMap.values()],
     sessions,
+    blocks,
     recentBurn: {
       byProviderPool: burnByPool
     }

@@ -21,7 +21,7 @@ This file is written for AI coding agents (T3 Code, Claude Code, Codex, Antigrav
    ```
    - On Windows, this deploys `core/` to `~/.t3/local-ui/core/`, patches all T3 Code shortcuts (Beta / Nightly / Stable) with `--remote-debugging-port=0`, registers the user-level Task Scheduler task `T3LocalUiDaemon` (escapes T3 Code's Job Object), and starts the background daemon.
 4. Inspect `cdpStatus` in the JSON output:
-   - If `"ready"`: run `node install.mjs verify --json` immediately and confirm `ok: true`, `hasStyle: true`, `hasQuotaCard: true` (and `version` starts with `0.3.0-`; opening Settings exposes the `Local Extensions → Token Analytics` / `本地扩展 → Token 统计` panel backed by `/api/analytics`).
+   - If `"ready"`: run `node install.mjs verify --json` immediately and confirm `ok: true`, `hasStyle: true`, `hasQuotaCard: true` (and `version` starts with `0.3.1-`; opening Settings exposes the `Local Extensions → Token Analytics` / `本地扩展 → Token 统计` panel backed by `/api/analytics`).
    - If `"missing_opt_in_flag"`:
      - If you are running **inside** T3 Code, DO NOT force-restart. Give the user:
        ```bash

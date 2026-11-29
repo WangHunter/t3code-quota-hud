@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-11-29
+
+### Added & Improved
+- **4-Tab Analytics Architecture (`Overview | Requests | Sessions | Context`)**: Reorganized the standalone Token Analytics dashboard with shared top global filters (`$ USD / ¥ CNY`, metric, range, provider, and active filter chips) and clean sub-views inspired by Magpie's Usage view.
+- **Deep Session, Tool & Context Metrics (`core/analytics.mjs`, `core/analytics-logic.mjs`)**: Added idle-filtered active coding duration (`computeActiveDurationMs`), session token median & P90 quantiles, Top 5 heaviest sessions (`Tokens / Cost / Active`), session shape histogram (`Messages / Duration / Tool Calls`), Tool usage & 5-category stacked distribution (`orchestration_v2_projection_turn_items` + Antigravity steps), Skill tracking, prompt context scale & cache hit histograms, and heaviest/low-cache alert lists.
+- **Paginated Session Explorer (10 rows/page) & Inline Detail Drawer**: Replaced "load more" with full pagination (`paginateItems`), switched to a 6-column fixed-layout table (eliminating horizontal clipping at 1240px), moved speed/TTFT to inline tags, and added clickable inline detail drawers with 5-part token split bar, savings/per-call stats, and direct `Open Thread ↗` jump for active T3 threads.
+- **Fixed 6-Month Heatmap + Selected Day Vitality Panel**: Heatmap is always fixed to the last 26 weeks (Monday–Sunday aligned) regardless of the KPI range filter, paired with a live **Day Vitality** ring (`0–100` score, tier badge, delta vs 6-month average, daily stats) and current/longest streak + clickable peak day strip; cross-range date clicks now filter properly even when outside `rangeDays`.
+- **Request Trends & Exports**: Added period-over-period KPI deltas, monthly API-equivalent estimates, an interactive agent breakdown, daily and monthly trends, a weekday-by-hour heatmap, and one-click **Copy Markdown Summary**.
+- **5-Hour Request Windows**: Shows active usage windows with countdowns, an Agent filter, and expandable 14-day history. Deduplicates overlapping usage records, shows input, cache, output, and per-model cost breakdowns on hover, and flags calls with no matching price.
+- **Quota Pace Markers**: Added steady-pace markers to quota bars. The quota popover footer now contains `Refresh` and `Token Stats`.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

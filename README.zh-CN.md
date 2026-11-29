@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![Version](https://img.shields.io/badge/version-0.3.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
+[![Version](https://img.shields.io/badge/version-0.3.1-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
@@ -13,9 +13,21 @@
 
 ## 实机效果
 
+### 订阅额度看板 & 实时 Token 遥测 HUD
+
 | 侧边栏常驻额度卡片 | 多订阅与分池详情弹窗 | 实时 Token 遥测胶囊与详情卡 |
 | :---: | :---: | :---: |
 | ![侧边栏常驻额度卡片](docs/screenshots/quota-card.png) | ![多订阅与分池详情弹窗](docs/screenshots/quota-popover.png) | ![实时 Token 遥测胶囊与详情卡](docs/screenshots/telemetry-popover.png) |
+
+### 独立全景「本地扩展 → Token 统计」看板
+
+| 概览 | 会话明细 |
+| :---: | :---: |
+| ![Token 统计概览](docs/screenshots/token-analytics-overview.png) | ![Token 统计会话明细](docs/screenshots/token-analytics-sessions.png) |
+
+**请求页的当前 5 小时窗口与悬停费用明细**
+
+![当前请求窗口、API 等效费用拆分与默认折叠的历史窗口](docs/screenshots/token-analytics-requests.png)
 
 ---
 
@@ -23,12 +35,13 @@
 
 ### 1. 订阅额度看板（Quota HUD）
 - **左下角常驻额度卡片**：挂载在侧边栏底部，实时显示周限额与 5h 限额剩余百分比、红/橙/绿三级预警色及重置倒计时。
+- **匀速消耗基准线**：额度条上的竖线表示按时间匀速消耗时，当前时刻应剩余的额度比例。
 - **多订阅自动跟随 & 一键锁定**：直接复用 T3 Code 服务端推送的前端 `usageLimits` 状态（兼容 **Antigravity、ChatGPT / Codex、Claude** 及外部 Hub 配额源），默认自动跟随当前对话所选 Provider 切换，弹窗内可一键锁定指定主力账号。
-- **Antigravity 额度查询**：原生额度不可用时读取 T3 本地保存的访问令牌，通过 curl 查询 Google 额度接口。查询失败或令牌过期时使用本地额度缓存，插件不保存令牌。
+- **Antigravity 本地额度回退**：原生额度不可用时，只读读取 Antigravity 桌面端已有的额度快照。
 - **自动隐藏无额度占位项**：仅展示实际返回了配额窗口的订阅账号，节省弹窗空间。
 - **三种样式 + 窄边栏自适应**：支持 `进度条 / 圆环 / 极简` 三种外观，侧边栏宽度 `< 110px` 时自动折叠为紧凑双圆环。
 - **顶栏独立模型池胶囊**：当 Antigravity 对话切换到独立计费池（如 Claude / GPT / Argon / 3P）时，顶栏自动浮现该池剩余额度胶囊。
-- **详情浮窗**：支持 Antigravity 分池卡片（Gemini / Claude & GPT，周限额优先）、原生刷新命令触发及一键跳转 T3 Code 用量页，完整继承 T3 Code 日夜与自定义主题 CSS 变量。
+- **详情浮窗**：支持 Antigravity 分池卡片（Gemini / Claude & GPT，周限额优先）、原生刷新命令触发及一键直达 Token 统计看板，完整继承 T3 Code 日夜与自定义主题 CSS 变量。
 
 ### 2. 输入框底栏实时遥测胶囊与详情卡（Telemetry HUD）
 - **底栏低干扰状态胶囊**：展示上下文占用圆环 + `tok/s · TTFT`，流式输出时带实时呼吸灯。
@@ -41,10 +54,12 @@
 
 ### 3. 独立全景「本地扩展 → Token 统计」看板
 - **独立导航挂载与一键直达**：在 T3 Code 设置页左侧导航自动注入与原生样式融为一体的 **「本地扩展 → Token 统计」** 分组，并在配额弹窗底部提供直达按钮。
-- **全引擎只读增量聚合（`core/analytics.mjs`）**：自动融合 T3 原生 `usage-scan-cache-v*.json`（Codex / Claude / Grok / Pi）、Antigravity `conversations/*.db`、`statev2.sqlite` 会话标题与工程目录，以及本机 `usage-model-rates.json` 定价库，带磁盘增量缓存与秒级内存热响应。
-- **6 张核心 KPI + USD/CNY 一键切换**：API 等效费用（右上角一键切换 `$ USD / ¥ CNY` 并持久化）、Token 四分项结构、Prompt Cache 命中率与**累计缓存省钱金额**、会话与子 Agent 规模、平均推理速度/TTFT/思考链占比，以及**实时订阅额度与燃尽耗尽预测**。
-- **多维可视化与全页交叉联动**：提供 GitHub 风格日历贡献热力图、每日三色堆叠趋势柱图与 24 小时活跃时段分布；点击任意日期、具体模型、配额池、6 大工作场景或工作区项目，全页即时联动筛选。
-- **会话与项目浏览器 + 数据导出**：支持关键词搜索、9 种多维排序、`<80%` 低缓存预警筛选、父会话展开子 Agent 轨迹，以及一键导出 **JSON / CSV**（含 UTF-8 BOM）。
+- **4 大专注子视图导航（`概览 | 请求 | 会话 | 上下文`）**：共用顶栏全局筛选（`$ USD / ¥ CNY`、带口径公式说明的指标切换、时间范围、Agent 与联动芯片），结构清爽不拥挤。
+- **全 Agent 只读增量聚合（`core/analytics.mjs`）**：自动融合 T3 原生 `usage-scan-cache-v*.json`（Codex / Claude / Grok / Pi）、Antigravity `conversations/*.db`、`statev2.sqlite` 会话标题/工具/Skills 轨迹，以及本机 `usage-model-rates.json` 定价库。
+- **6 张核心 KPI 与环比洞察**：会话数（附**中位数与 P90 Token**）、TOKEN 总量（含均价 `$/1M`）、API 等效费用（`$ USD / ¥ CNY` 一键切换、环比徽章与月估算）、缓存读取与累计省钱金额、去空闲**真实活跃时长**，以及**实时订阅额度燃尽预测**。
+- **固定近半年热力图 + 所选日期活力值**：热力图固定展示近半年（26 周）编码轨迹，右侧并排展示**所选日期活力值（0–100 评分环、等级、较日均涨幅、连续活跃 Streak 与峰值日）**。
+- **请求窗口与费用明细**：默认展示当前进行中的 5 小时用量窗口，可按 Agent 筛选或展开近 14 天历史。悬停金额可看输入、缓存和输出费用，多模型窗口还会按模型分项。金额优先采用用量记录中的金额，其余按可匹配的 API 费率折算，缺价调用单独标记。实际支出以订阅或中转账单为准。
+- **会话深度分析与上下文健康**：支持**会话形态分布（消息/时长/工具调用）**、**TOOL 使用排行与 5 类占比**、**常用 Skills 统计**、**单次上下文规模与缓存命中分布**、每页 10 条分页会话明细（6 列防裁切 + 行内详情抽屉 + **一键跳转 T3 对话 ↗**）及一键**复制 Markdown 摘要 / 导出 JSON / CSV**。
 
 ### 4. 无侵入架构与升级自愈
 - **零修改安装包**：不触碰 `app.asar` / `server.asar` 与可执行文件签名。
@@ -166,7 +181,7 @@ npm test
 
 ## 安全边界与免责声明
 
-- **凭据使用**：Antigravity 额度查询会读取本机 T3 访问令牌并发送到 Google 额度接口，不主动刷新令牌。配置了代理时查询会使用代理。
+- **额度数据**：插件读取 T3 Code 原生订阅额度，并在需要时使用 Antigravity 桌面端的本地额度快照。
 - **免责声明**：本项目为独立开源社区辅助工具，与 T3 Code 及任何模型服务商无官方关联。运行时前端注入依赖客户端调试端口与内部状态结构，可能随上游版本更新需要适配；软件按「现状（AS IS）」提供，可随时通过 `node install.mjs uninstall` 一键无损还原。
 
 ---

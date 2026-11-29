@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyWindowSpan,
+  computeWindowPace,
   extractAccountDisplayBuckets,
   formatCompactCountdown,
   formatQuotaUpdateAge,
   formatResetCountdown,
+  getWindowDurationMs,
   groupAntigravityQuotaWindows,
   levelOfRemaining,
   normalizeProvidersQuota,
@@ -156,4 +158,57 @@ test('normalizeProvidersQuota omits enabled providers without quota windows', ()
     }
   ]);
   assert.deepEqual(accounts.map((a) => a.displayName), ['ChatGPT - 个人']);
+});
+
+test('computeWindowPace compares remaining quota against uniform window time progress', () => {
+  const now = Date.parse('2026-11-29T12:00:00Z');
+  const fiveH = 5 * 3600_000;
+  const weekMs = 7 * 24 * 3600_000;
+
+  assert.equal(getWindowDurationMs({ span: '5h' }), fiveH);
+  assert.equal(getWindowDurationMs({ span: 'weekly' }), weekMs);
+  assert.equal(getWindowDurationMs({ windowDurationMins: 120, span: 'other' }), 120 * 60_000);
+
+  // 54% remaining at 2.5h left (50% time left) -> even pace, marker shown at 50%
+  const evenPace = computeWindowPace({
+    span: '5h',
+    remainingPctExact: 54,
+    remainingPct: 54,
+    resetMs: now + 2.5 * 3600_000
+  }, now);
+  assert.equal(evenPace.status, 'even');
+  assert.equal(evenPace.severity, 'normal');
+  assert.equal(evenPace.timeRemainingPctRound, 50);
+  assert.equal(evenPace.showMarker, true);
+
+  // 80% remaining with 5d4h left (~73.8% time left) -> under pace (headroom left)
+  const underPace = computeWindowPace({
+    span: 'weekly',
+    remainingPctExact: 80,
+    remainingPct: 80,
+    resetMs: now + (5 * 24 + 4) * 3600_000
+  }, now);
+  assert.equal(underPace.status, 'under');
+  assert.equal(underPace.showMarker, true);
+
+  // 44.3% remaining with 3h25m left (~68.3% time left) -> over pace (delta -24pp, high severity)
+  const overPace = computeWindowPace({
+    span: '5h',
+    remainingPctExact: 44.3,
+    remainingPct: 44,
+    resetMs: now + (3 * 60 + 25) * 60_000
+  }, now);
+  assert.equal(overPace.status, 'over');
+  assert.equal(overPace.severity, 'high');
+  assert.equal(overPace.showMarker, true);
+
+  // Freshly reset window (100% left, 4h59m left) -> even pace, hide edge marker
+  const freshPace = computeWindowPace({
+    span: '5h',
+    remainingPctExact: 100,
+    remainingPct: 100,
+    resetMs: now + (4 * 60 + 59) * 60_000
+  }, now);
+  assert.equal(freshPace.status, 'even');
+  assert.equal(freshPace.showMarker, false);
 });

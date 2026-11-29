@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-0.3.0-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
+[![Version](https://img.shields.io/badge/version-0.3.1-3D6470.svg)](https://github.com/WangHunter/t3code-quota-hud/releases)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/WangHunter/t3code-quota-hud/actions/workflows/ci.yml)
@@ -13,9 +13,21 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 
 ## Screenshots
 
+### Subscription Quota HUD & Real-Time Telemetry
+
 | Sidebar Quota Card | Multi-Account & Pool Popover | Real-Time Token Telemetry HUD |
 | :---: | :---: | :---: |
 | ![Sidebar Quota Card](docs/screenshots/quota-card.png) | ![Quota Popover](docs/screenshots/quota-popover.png) | ![Telemetry Popover](docs/screenshots/telemetry-popover.png) |
+
+### Token Analytics Dashboard (`Local Extensions → Token Analytics`)
+
+| Overview | Sessions |
+| :---: | :---: |
+| ![Token Analytics Overview](docs/screenshots/token-analytics-overview.png) | ![Token Analytics Sessions](docs/screenshots/token-analytics-sessions.png) |
+
+**Requests with active 5-hour windows and a cost breakdown on hover**
+
+![Active request windows with an API-equivalent cost breakdown and collapsed history](docs/screenshots/token-analytics-requests.png)
 
 ---
 
@@ -23,12 +35,13 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 
 ### 1. Subscription Quota HUD
 - **Persistent Sidebar Quota Card**: Mounted cleanly above the sidebar footer, showing weekly and 5-hour remaining percentages, color-coded health thresholds (green / amber / red), and reset countdowns.
+- **Quota Pace Marker**: The vertical mark on a quota bar shows how much quota would remain at a steady pace for that point in the window.
 - **Multi-Provider Auto-Follow & Pinning**: Reuses T3 Code's native frontend `usageLimits` state across **Antigravity**, **ChatGPT / Codex**, **Claude**, and external hub sources. Automatically follows the active thread's provider by default, with one-click pinning in the popover.
-- **Antigravity quota lookup**: When native limits are unavailable, the daemon reads the locally saved T3 Antigravity access token and queries Google's quota endpoints using curl. A local Antigravity snapshot is used if the lookup fails or the token expires. The token is not persisted by the plugin.
+- **Antigravity Local Fallback**: When native limits are unavailable, the daemon reads an existing quota snapshot from Antigravity Desktop.
 - **Clean Empty-Provider Filtering**: Hides enabled providers that do not report quota windows to keep the popover compact.
 - **Three Display Styles + Narrow-Sidebar Auto-Collapse**: Switch between `Bar`, `Ring`, and `Compact` styles live; automatically collapses into concentric dual rings when sidebar width `< 110px`.
 - **Header Independent Pool Capsule**: Displays a floating remaining-quota pill in the chat header whenever an Antigravity thread switches to an independent billing pool (Claude / GPT / Argon / 3P).
-- **Rich Detail Popover**: Grouped Antigravity model-pool cards (`Gemini`, `Claude / GPT`) with weekly quotas listed first, native refresh trigger, and direct shortcut to T3 Code's Usage page — inheriting all T3 Code light/dark/custom CSS theme variables.
+- **Rich Detail Popover**: Grouped Antigravity model-pool cards (`Gemini`, `Claude / GPT`) with weekly quotas listed first, native refresh trigger, and one-click shortcut to the Token Analytics dashboard — inheriting all T3 Code light/dark/custom CSS theme variables.
 
 ### 2. Real-Time Token Telemetry HUD
 - **Composer Bottom Status Pill**: Compact inline indicator showing a circular context-usage ring + `tok/s · TTFT` with a live pulsing dot during streaming.
@@ -41,10 +54,12 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 
 ### 3. Standalone Token Analytics Panel (`Local Extensions → Token Analytics`)
 - **Dedicated Settings Entry & One-Click Jump**: Mounts a native-styled **Local Extensions → Token Analytics** item in T3 Code's Settings sidebar without disturbing native routes, plus a direct shortcut button inside the quota popover.
-- **Cross-Provider Incremental Aggregation (`core/analytics.mjs`)**: Combines T3 Code's `usage-scan-cache-v*.json` (Codex / Claude / Grok / Pi), Antigravity `conversations/*.db`, `statev2.sqlite` thread/project titles, and `usage-model-rates.json` into a fast disk-cached index (`~/.t3/local-ui/.cache/token-analytics-index.json`).
-- **6 Core KPIs + USD / CNY Toggle**: API-equivalent value (with one-click `$ USD` / `¥ CNY` switch persisted to config), total tokens & breakdown, Prompt Cache hit rate & **cumulative cache savings ($/¥)**, session/subagent counts, average throughput/TTFT/thinking share, and **live subscription quota & burn-rate depletion forecast**.
-- **Interactive Visualizations & Full Cross-Filtering**: GitHub-style contribution heatmap, 14-day stacked bars, and 24-hour coding activity distribution; click any date, model, quota pool, work scenario (`Tools`, `Subagent`, `Chat`, `Planning`, `Memory`, `Internal`), or workspace project to filter the entire dashboard instantaneously.
-- **Session & Project Explorer + Export**: Searchable, sortable table with expandable parent/subagent trajectories, `<80%` low-cache warnings, and one-click **JSON / CSV** download.
+- **4-Tab Magpie-Style Navigation (`Overview | Requests | Sessions | Context`)**: Organizes metrics cleanly across dedicated sub-views sharing top global filters (`$ USD / ¥ CNY`, metrics with formula explanations for `Weighted` and `Net New`, date ranges, agents, and cross-filter chips).
+- **Cross-Agent Incremental Aggregation (`core/analytics.mjs`)**: Combines T3 Code's `usage-scan-cache-v*.json` (Codex / Claude / Grok / Pi), Antigravity `conversations/*.db`, `statev2.sqlite` thread/project titles & turn items (tools & skills), and `usage-model-rates.json` into a disk-cached index (`~/.t3/local-ui/.cache/token-analytics-index.json`).
+- **6 Core KPIs & Period Deltas**: Sessions (with median & P90 tokens), total tokens (`blended $/1M`), API-equivalent cost (`monthly estimate` + USD/CNY switch), cache reads & savings, true idle-filtered active coding time, and **live subscription quota & burn-rate depletion forecast**.
+- **Fixed 6-Month Heatmap, Day Vitality & Activity Insights**: Fixed 26-week contribution heatmap, selected-day activity, `7×24` weekday-by-hour matrix, and daily or monthly trends.
+- **Request Windows & Cost Breakdown**: Requests shows active 5-hour usage windows by default. Use the Agent filter or expand the last 14 days of history. Hover over the amount to see input, cache and output costs, plus a per-model breakdown for windows with multiple models. Amounts use recorded usage costs or matching API rates, with unpriced calls flagged separately. Refer to your subscription or relay bill for actual charges.
+- **Deep Session, Tool & Context Analytics**: Session shape histogram (`Messages | Duration | Tool Calls`), top tools & 5-category stacked bar, skill invocations, prompt context scale & cache hit distributions, heaviest/low-cache alerts, 10-per-page paginated session explorer with inline detail drawer (`Open Thread ↗`), and **Copy Markdown Summary / JSON / CSV** export.
 
 ### 4. Non-Invasive & Self-Healing Architecture
 - **Zero Package Modification**: Never patches `app.asar`, `server.asar`, or executables.
@@ -166,7 +181,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGEL
 
 ## Safety Boundary & Disclaimer
 
-- **Credentials**: Antigravity quota lookup reads the local T3 access token and sends it to Google's quota endpoints. It does not refresh tokens. Quota lookup uses the configured proxy when present.
+- **Quota Data**: The HUD reads T3 Code's native usage limits and falls back to the local Antigravity Desktop quota snapshot.
 - **Disclaimer**: `t3code-quota-hud` is an independent open-source community utility with no affiliation to T3 Code or any model provider. Runtime UI injection relies on Electron's local debugging port and internal DOM/state shapes that may change in future releases. Provided "AS IS" — run `node install.mjs uninstall` at any time to restore cleanly.
 
 ---

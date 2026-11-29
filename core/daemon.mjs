@@ -19,7 +19,7 @@ import {
 import { getFallbackQuotaAccounts } from './quota-fallback.mjs';
 import { getThreadTelemetry, hasSqliteSupport } from './telemetry.mjs';
 
-const DAEMON_VERSION = '0.3.0';
+const DAEMON_VERSION = '0.3.1';
 const POLL_INTERVAL_MS = 2500;
 const AUTH_TOKEN = crypto.randomBytes(24).toString('hex');
 
@@ -111,6 +111,8 @@ ${quotaLogicBrowser}
         modelToAntigravityPool,
         orderQuotaWindows,
         levelOfRemaining,
+        getWindowDurationMs,
+        computeWindowPace,
         formatResetCountdown,
         formatCompactCountdown,
         formatQuotaUpdateAge,
@@ -137,12 +139,27 @@ ${analyticsLogicBrowser}
         toLocalDateStr,
         parseLocalDateMs,
         calcDateRangeBounds,
+        calcHalfYearBounds,
         isDateInRange,
         matchesFact,
         buildHeatmapGrid,
+        computeDayVitality,
+        computeStreaks,
+        buildWeekdayHourMatrix,
+        computeMonthlySummary,
+        paginateItems,
+        computeQuantile,
+        formatDurationShort,
+        classifyToolCategory,
+        computeSessionShapeHistogram,
+        computeToolAndSkillUsage,
+        computeContextAnalytics,
+        computeTopSessions,
+        computeDiagnosticInsights,
         computeQuotaBurnForecasts,
         filterAndSortSessions,
         computeAnalyticsViewModel,
+        formatMarkdownSummary,
         exportAnalyticsToJson,
         exportAnalyticsToCsv
       };

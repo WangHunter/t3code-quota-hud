@@ -1,6 +1,6 @@
 {
   "name": "t3code-quota-hud",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Non-invasive subscription quota dashboard and real-time token telemetry HUD for T3 Code (via local CDP hot-injection).",
   "type": "module",
   "engines": {

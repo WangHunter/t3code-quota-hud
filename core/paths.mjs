@@ -66,6 +66,10 @@ export function getT3ModelRatesPath() {
   return path.join(getT3UserDataDir(), 'usage-model-rates.json');
 }
 
+export function getT3SettingsPath() {
+  return path.join(getT3UserDataDir(), 'settings.json');
+}
+
 export function getT3UsageScanCachePath() {
   const userData = getT3UserDataDir();
   if (!fs.existsSync(userData)) return path.join(userData, 'usage-scan-cache-v17.json');
