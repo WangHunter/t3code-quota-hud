@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,6 +78,53 @@ test('readAntigravityQuotaFromLevelDb reads synthetic LevelDB log directory', ()
     assert.ok(acc);
     assert.equal(acc.displayName, 'Antigravity');
     assert.equal(acc.windows[0].remainingPct, 75);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('quota fallback preserves the Antigravity desktop Claude/GPT windows', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-quota-fallback-'));
+  try {
+    const weeklyReset = 1796200000;
+    const payload = JSON.stringify({
+      v: 1,
+      updatedAtSec: 1795667929,
+      groups: [{
+        displayName: 'Claude and GPT models',
+        buckets: [
+          { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.431, resetSec: weeklyReset },
+          { bucketId: '3p-5h', window: '5h', remainingFraction: 1, resetSec: null }
+        ]
+      }]
+    });
+    fs.writeFileSync(path.join(tmpDir, '000005.log'), `\x01ag-quota-cache-v1\x01${payload}`, 'latin1');
+
+    const moduleUrl = new URL('../core/quota-fallback.mjs', import.meta.url).href;
+    const result = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import { getFallbackQuotaAccounts } from ${JSON.stringify(moduleUrl)};
+      process.stdout.write(JSON.stringify(await getFallbackQuotaAccounts()));
+    `], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: tmpDir,
+        USERPROFILE: tmpDir,
+        APPDATA: tmpDir,
+        LOCALAPPDATA: tmpDir,
+        XDG_CONFIG_HOME: tmpDir,
+        ANTIGRAVITY_LOCAL_STORAGE_DIR: tmpDir
+      }
+    });
+    const accounts = JSON.parse(result);
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].sourceKind, 'antigravity-local-cache');
+    assert.deepEqual(accounts[0].windows.map(({ id, remainingPctExact, resetMs }) => ({
+      id, remainingPctExact: Number(remainingPctExact.toFixed(1)), resetMs
+    })), [
+      { id: '3p-weekly', remainingPctExact: 43.1, resetMs: weeklyReset * 1000 },
+      { id: '3p-5h', remainingPctExact: 100, resetMs: null }
+    ]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
