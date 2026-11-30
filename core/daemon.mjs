@@ -126,6 +126,7 @@ ${analyticsLogicBrowser}
       return {
         SCENARIO_ORDER,
         PROVIDER_ORDER,
+        DEFAULT_SESSION_SORT,
         createEmptyTotals,
         addTotals,
         createDefaultAnalyticsState,

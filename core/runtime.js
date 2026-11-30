@@ -232,7 +232,7 @@
         hourlyCardTitle: '24 小时编码分布',
         hourlyCardDesc: '洞察个人高频开发时段与夜间编码比例',
         blocksCardTitle: '当前 5 小时窗口',
-        blocksCardDesc: '有进行中的请求窗口时显示本地用量，其余订阅显示剩余额度和重置时间。',
+        blocksCardDesc: '仅展示已获取订阅额度的 Agent。暂无本地用量时，显示剩余额度和重置时间。',
         modeHeatmap: '贡献网格',
         modeBars: '每日趋势',
         modeHourly: '24h 热力',
@@ -497,7 +497,7 @@
         hourlyCardTitle: '24-Hour Coding Distribution',
         hourlyCardDesc: 'Hourly activity distribution and late-night share',
         blocksCardTitle: 'Current 5-Hour Windows',
-        blocksCardDesc: 'Shows active local usage and the remaining quota and reset time for other subscriptions.',
+        blocksCardDesc: 'Shows agents with reported subscription quotas. When local usage is unavailable, shows the remaining quota and reset time.',
         modeHeatmap: 'Heatmap',
         modeBars: 'Daily Bars',
         modeHourly: '24h Heat',
@@ -1284,6 +1284,13 @@
     }
   }
 
+  function findNativeAsset(prefix) {
+    return [...document.querySelectorAll('link[rel="modulepreload"]')]
+      .map((el) => new URL(el.href))
+      .find((url) => url.protocol === location.protocol && url.host === location.host &&
+        url.pathname.startsWith(`/assets/${prefix}-`) && url.pathname.endsWith('.js'))?.href;
+  }
+
   async function refreshProviderQuotas() {
     if (state.quotaRefresh === 'pending') return;
     state.quotaRefresh = 'pending';
@@ -1302,13 +1309,8 @@
       if (environmentIds.size === 0) throw new Error('No connected quota environments');
 
       // Use the same command and transport as the native Usage → Limits panel.
-      const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((el) => new URL(el.href));
-      const nativeAsset = (prefix) => preloaded.find((url) =>
-        url.protocol === location.protocol && url.host === location.host &&
-        url.pathname.startsWith(`/assets/${prefix}-`) && url.pathname.endsWith('.js')
-      )?.href;
-      const serverAsset = nativeAsset('themePalette');
-      const commandsAsset = nativeAsset('utils');
+      const serverAsset = findNativeAsset('themePalette');
+      const commandsAsset = findNativeAsset('utils');
       if (!serverAsset || !commandsAsset) throw new Error('Native quota command unavailable');
       const [serverModule, commandsModule] = await Promise.all([import(serverAsset), import(commandsAsset)]);
       const server = Object.values(serverModule).find((value) =>
@@ -2093,10 +2095,54 @@
     return bodyBox || rightPane;
   }
 
-  async function fetchTokenAnalyticsData(force = false) {
+  async function refreshNativeUsageCache() {
+    const registry = findAtomRegistry();
+    const serverAsset = findNativeAsset('themePalette');
+    if (!registry?.subscribe || !registry.refresh || !serverAsset) return;
+
+    const environmentId = await window.desktopBridge?.getHostEnvironmentId?.();
+    if (!environmentId) return; // The daemon scans this machine's files only.
+    const serverModule = await import(serverAsset);
+    const server = Object.values(serverModule).find((value) =>
+      typeof value?.usageSummary === 'function' &&
+      value?.refreshProviders?.label === 'environment-data:server:refresh-providers'
+    );
+    if (!server) return;
+
+    const now = new Date();
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const input = {
+      sinceDay: A.toLocalDateStr(yesterday.getTime()),
+      untilDay: A.toLocalDateStr(now.getTime()),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      awaitRefresh: true
+    };
+    const atom = server.usageSummary({ environmentId, input });
+    let unsubscribe;
+    let timer;
+    try {
+      await new Promise((resolve) => {
+        timer = setTimeout(resolve, 8000);
+        const check = () => {
+          const result = registry.get(atom);
+          if (result?.waiting) return;
+          if (result?._tag === 'Failure' || result?._tag === 'Success') resolve();
+        };
+        registry.refresh(atom);
+        unsubscribe = registry.subscribe(atom, check);
+        check();
+      });
+    } finally {
+      clearTimeout(timer);
+      unsubscribe?.();
+    }
+  }
+
+  async function fetchTokenAnalyticsData({ force = false, refresh = false } = {}) {
     if (!A) return;
     const ttlMs = 60_000;
-    if (!force && state.analyticsPayload && Date.now() - state.analyticsFetchedAt < ttlMs) {
+    if (!force && !refresh && state.analyticsPayload && Date.now() - state.analyticsFetchedAt < ttlMs) {
       renderAnalyticsDashboard();
       return;
     }
@@ -2105,6 +2151,8 @@
     state.analyticsError = '';
     updateAnalyticsHeaderStatus();
     try {
+      // Use T3's native local usage scan before reading its cache in the daemon.
+      await refreshNativeUsageCache().catch(() => {});
       const payload = await daemonFetch(`/api/analytics${force ? '?force=1' : ''}`);
       if (payload?.ok) {
         state.analyticsPayload = payload;
@@ -2139,7 +2187,7 @@
       return;
     }
     ensureAnalyticsPanelSkeleton();
-    void fetchTokenAnalyticsData(false);
+    void fetchTokenAnalyticsData();
   }
 
   function ensureTaStateSynced() {
@@ -2446,7 +2494,7 @@
               <input id="t3lui-ta-search-input" class="t3lui-ta-input" type="text" placeholder="${esc(ta.searchPh)}" value="${esc(ui.search || '')}" />
               <select id="t3lui-ta-sort-select" class="t3lui-ta-select">
                 ${Object.entries(ta.sorts)
-                  .map(([k, lbl]) => `<option value="${esc(k)}" ${ui.sort === k ? 'selected' : ''}>${esc(lbl)}</option>`)
+                  .map(([k, lbl]) => `<option value="${esc(k)}" ${(ui.sort || A.DEFAULT_SESSION_SORT) === k ? 'selected' : ''}>${esc(lbl)}</option>`)
                   .join('')}
               </select>
               <label class="t3lui-ta-check-lbl">
@@ -2622,7 +2670,7 @@
     });
 
     panel.querySelector('#t3lui-ta-refresh-btn')?.addEventListener('click', (e) => {
-      void fetchTokenAnalyticsData(Boolean(e.shiftKey));
+      void fetchTokenAnalyticsData({ refresh: true, force: Boolean(e.shiftKey) });
     });
 
     panel.querySelector('#t3lui-ta-copy-md')?.addEventListener('click', (e) => {
@@ -2714,7 +2762,7 @@
 
     panel.querySelector('#t3lui-ta-sort-select')?.addEventListener('change', (e) => {
       if (!state.taUi) return;
-      state.taUi.sort = e.target.value || 'metric';
+      state.taUi.sort = e.target.value || A.DEFAULT_SESSION_SORT;
       state.taUi.sessionsPage = 1;
       renderAnalyticsExplorerOnly();
     });
@@ -2794,7 +2842,10 @@
       provSel.value = ui.provider || 'all';
     }
     const sortSel = panel.querySelector('#t3lui-ta-sort-select');
-    if (sortSel && sortSel.value !== (ui.sort || 'metric')) sortSel.value = ui.sort || 'metric';
+    if (sortSel) {
+      const sort = ui.sort || A.DEFAULT_SESSION_SORT;
+      if (sortSel.value !== sort) sortSel.value = sort;
+    }
     const lowCb = panel.querySelector('#t3lui-ta-lowcache-cb');
     if (lowCb && lowCb.checked !== Boolean(ui.lowCacheOnly)) lowCb.checked = Boolean(ui.lowCacheOnly);
 
@@ -2896,11 +2947,11 @@
     if (!state.analyticsActive || !state.analyticsPayload || !A || !state.taUi) return;
     const box = document.getElementById('t3lui-ta-kpi-forecast');
     if (!box) return;
-    const previousQuotaOnly = cachedTaVm?.requestWindows.quotaOnly;
+    const previousWindows = cachedTaVm?.requestWindows;
     cachedTaVm = A.computeAnalyticsViewModel(state.analyticsPayload, state.taUi, state.accounts, { zh: isZh() });
     box.outerHTML = renderForecastCardHtml(cachedTaVm, t().ta);
     if (state.taUi.activeTab === 'requests' &&
-        JSON.stringify(previousQuotaOnly) !== JSON.stringify(cachedTaVm.requestWindows.quotaOnly)) {
+        JSON.stringify(previousWindows) !== JSON.stringify(cachedTaVm.requestWindows)) {
       const panel = document.getElementById(TA_PANEL_ID);
       if (panel) {
         syncAnalyticsSwitchers(panel, state.taUi);

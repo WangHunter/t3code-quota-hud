@@ -525,6 +525,11 @@ test('half-year fixed heatmap, day vitality, streaks, and cross-range date filte
   };
 
   const ui = createDefaultAnalyticsState({ analytics: { defaultRangeDays: 7 } });
+  assert.equal(ui.sort, 'recent');
+  const sessions = (sort) => computeAnalyticsViewModel(payload, { ...ui, rangeDays: 90, sort }, [], { nowMs: fixedNow })
+    .sessions.map(({ id }) => id);
+  assert.deepEqual(sessions(ui.sort), ['s-today', 's-yest', 's-old']);
+  assert.deepEqual(sessions('metric'), ['s-old', 's-today', 's-yest']);
   const vm7 = computeAnalyticsViewModel(payload, ui, [], { nowMs: fixedNow, zh: true });
   // Fixed 26 weeks regardless of rangeDays=7
   assert.equal(vm7.heatmap.weeks.length, 26);
@@ -555,23 +560,27 @@ test('half-year fixed heatmap, day vitality, streaks, and cross-range date filte
   assert.equal(mx.grid.length, 7);
 });
 
-test('request windows include subscriptions without a current local usage block', () => {
+test('request windows require reported subscription quotas and include quota-only subscriptions', () => {
   const nowMs = new Date(2026, 10, 29, 16).getTime();
   const hour = 3_600_000;
   const date = toLocalDateStr(nowMs);
   const blocks = [
     { id: 'ag-live', provider: 'antigravity', date, startMs: nowMs - hour, endMs: nowMs + 4 * hour },
-    { id: 'codex-ended', provider: 'codex', date, startMs: nowMs - 6 * hour, endMs: nowMs - hour }
+    { id: 'codex-ended', provider: 'codex', date, startMs: nowMs - 6 * hour, endMs: nowMs - hour },
+    { id: 'claude-live', provider: 'claude', date, startMs: nowMs - hour, endMs: nowMs + 4 * hour },
+    { id: 'claude-ended', provider: 'claude', date, startMs: nowMs - 6 * hour, endMs: nowMs - hour }
   ];
   const codexWindow = { id: 'codex-5h', span: '5h', remainingPctExact: 100, resetMs: nowMs + 2 * hour };
   const liveAccounts = [
     { id: 'ag', displayName: 'Antigravity', driver: 'antigravity', windows: [{ ...codexWindow, id: 'ag-5h' }] },
     { id: 'codex', displayName: 'ChatGPT - Personal', driver: 'codex', windows: [
       codexWindow, { id: 'codex-weekly', span: 'weekly', remainingPctExact: 72 }
-    ] }
+    ] },
+    { id: 'claude', displayName: 'Claude Code', driver: 'claude', windows: [] }
   ];
   const ui = createDefaultAnalyticsState();
-  const view = (state, clock = nowMs) => computeAnalyticsViewModel({ blocks }, state, liveAccounts, { nowMs: clock }).requestWindows;
+  const view = (state, clock = nowMs, accounts = liveAccounts) =>
+    computeAnalyticsViewModel({ blocks }, state, accounts, { nowMs: clock }).requestWindows;
 
   const all = view(ui);
   assert.deepEqual(all.active, [blocks[0]]);
@@ -579,6 +588,11 @@ test('request windows include subscriptions without a current local usage block'
   assert.deepEqual(all.quotaOnly, [{ name: 'ChatGPT - Personal', windows: [codexWindow] }]);
   assert.deepEqual(view({ ...ui, provider: 'codex' }).quotaOnly, all.quotaOnly);
   assert.deepEqual(view({ ...ui, provider: 'antigravity' }).quotaOnly, []);
+  assert.deepEqual(view({ ...ui, provider: 'claude' }), { active: [], ended: [], quotaOnly: [] });
+  assert.deepEqual(view(ui, nowMs, []), { active: [], ended: [], quotaOnly: [] });
+  const withClaudeQuota = [...liveAccounts.slice(0, 2), { ...liveAccounts[2], windows: [codexWindow] }];
+  assert.deepEqual(view(ui, nowMs, withClaudeQuota).active, [blocks[0], blocks[2]]);
+  assert.deepEqual(view(ui, nowMs, withClaudeQuota).ended, [blocks[1], blocks[3]]);
   assert.deepEqual(view({ ...ui, filters: { date: '2026-11-28' } }).quotaOnly, []);
   assert.deepEqual(view(ui, nowMs + 4 * hour).quotaOnly.map(({ name }) => name), ['Antigravity', 'ChatGPT - Personal']);
 });

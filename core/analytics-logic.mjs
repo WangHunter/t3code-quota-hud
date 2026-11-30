@@ -6,6 +6,7 @@
 export const SCENARIO_ORDER = ['tools', 'subagent', 'chat', 'planning', 'memory', 'internal'];
 
 export const PROVIDER_ORDER = ['antigravity', 'codex', 'claude', 'grok', 'pi'];
+export const DEFAULT_SESSION_SORT = 'recent';
 
 export function createEmptyTotals() {
   return {
@@ -71,7 +72,7 @@ export function createDefaultAnalyticsState(cfg = {}) {
     modelGroup: 'model', // 'model' | 'pool'
     explorerMode: 'sessions', // 'sessions' | 'projects'
     search: '',
-    sort: 'metric', // 'metric' | 'cost' | 'total' | 'weighted' | 'inTok' | 'outTok' | 'calls' | 'lowCache' | 'recent'
+    sort: DEFAULT_SESSION_SORT,
     lowCacheOnly: false,
     sessionsPage: 1,
     sessionsPageSize: 10,
@@ -1137,7 +1138,7 @@ export function filterAndSortSessions(sessions = [], uiState, bounds) {
     }
   }
 
-  const sortMode = uiState.sort || 'metric';
+  const sortMode = uiState.sort || DEFAULT_SESSION_SORT;
   const cmp = (a, b) => {
     if (sortMode === 'cost') return Number(b.cost || 0) - Number(a.cost || 0);
     if (sortMode === 'total') return getTotalTokens(b) - getTotalTokens(a);
@@ -1517,9 +1518,12 @@ export function computeAnalyticsViewModel(payload, uiState, liveAccounts = [], {
   const projectedMonthlyCostUsd = totals.cost > 0 ? (totals.cost / calendarSpanDays) * 30 : 0;
 
   const forecasts = computeQuotaBurnForecasts(liveAccounts, payload?.recentBurn || {}, nowMs);
+  const quotaAccounts = (Array.isArray(liveAccounts) ? liveAccounts : [])
+    .filter((account) => Array.isArray(account?.windows) && account.windows.length > 0);
+  const subscribedProviders = new Set(quotaAccounts.map((account) => account.driver));
   const rawBlocks = Array.isArray(payload?.blocks) ? payload.blocks : [];
   const blocks = rawBlocks.filter((b) => {
-    if (!b) return false;
+    if (!b || !subscribedProviders.has(b.provider)) return false;
     if (uiState.provider && uiState.provider !== 'all' && b.provider !== uiState.provider) return false;
     if (f.date && b.date !== f.date) return false;
     return true;
@@ -1529,10 +1533,10 @@ export function computeAnalyticsViewModel(payload, uiState, liveAccounts = [], {
   const requestWindows = {
     active: activeBlocks,
     ended: blocks.filter(({ endMs }) => endMs <= nowMs),
-    quotaOnly: Array.isArray(liveAccounts) && (!f.date || f.date === todayStr)
-      ? liveAccounts
+    quotaOnly: (!f.date || f.date === todayStr)
+      ? quotaAccounts
           .flatMap((account) => {
-            if (!Array.isArray(account?.windows) || activeProviders.has(account.driver)) return [];
+            if (activeProviders.has(account.driver)) return [];
             if (uiState.provider && uiState.provider !== 'all' && account.driver !== uiState.provider) return [];
             const windows = account.windows.filter((window) => window?.span === '5h');
             return windows.length ? [{ name: account.displayName || account.driver, windows }] : [];
