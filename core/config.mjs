@@ -31,7 +31,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   analytics: {
     currency: 'USD', // 'USD' | 'CNY'
     usdToCnyRate: 7.25,
-    defaultRangeDays: 30, // 1 | 7 | 30 | 90 | 365
+    defaultRangeDays: 1, // 1 | 7 | 30 | 90 | 365
     defaultMetric: 'cost' // 'cost' | 'total' | 'weighted' | 'billable' | 'calls'
   }
 });
@@ -66,7 +66,7 @@ export function normalizeAnalyticsMetric(val) {
 export function normalizeAnalyticsRangeDays(val) {
   const n = Number(val);
   if (n === 1 || n === 7 || n === 30 || n === 90 || n === 365) return n;
-  return 30;
+  return 1;
 }
 
 export function normalizeLanguage(val) {

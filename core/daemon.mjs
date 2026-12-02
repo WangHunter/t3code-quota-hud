@@ -3,7 +3,77 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
 import { getTokenAnalyticsSnapshot } from './analytics.mjs';
+
+// ---- Token 统计：worker 线程 + stale-while-revalidate ----
+let analyticsWorker = null;
+let analyticsSeq = 0;
+const analyticsPending = new Map();
+let analyticsInflight = null;
+let analyticsLast = null; // { payload, at }
+
+function ensureAnalyticsWorker() {
+  if (analyticsWorker) return analyticsWorker;
+  const w = new Worker(fileURLToPath(new URL('./analytics-worker.mjs', import.meta.url)));
+  w.on('message', (m) => {
+    const p = analyticsPending.get(m.id);
+    if (!p) return;
+    analyticsPending.delete(m.id);
+    if (m.ok) p.resolve(m.payload);
+    else p.reject(new Error(m.error));
+  });
+  const fail = (err) => {
+    for (const p of analyticsPending.values()) p.reject(err);
+    analyticsPending.clear();
+    if (analyticsWorker === w) analyticsWorker = null;
+  };
+  w.on('error', fail);
+  w.on('exit', () => fail(new Error('analytics worker exited')));
+  analyticsWorker = w;
+  return w;
+}
+
+function runAnalyticsInWorker(force) {
+  return new Promise((resolve, reject) => {
+    try {
+      const id = ++analyticsSeq;
+      analyticsPending.set(id, { resolve, reject });
+      ensureAnalyticsWorker().postMessage({ id, force });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function refreshAnalytics(force) {
+  if (analyticsInflight && !force) return analyticsInflight;
+  const p = runAnalyticsInWorker(force)
+    .catch((err) => {
+      // worker 不可用时回退到主线程同步计算
+      if (/worker/i.test(String(err?.message))) return getTokenAnalyticsSnapshot({ force });
+      throw err;
+    })
+    .then((payload) => {
+      analyticsLast = { payload, at: Date.now() };
+      return payload;
+    })
+    .finally(() => {
+      if (analyticsInflight === p) analyticsInflight = null;
+    });
+  analyticsInflight = p;
+  return p;
+}
+
+async function getAnalyticsSnapshotAsync({ force = false, wait = false } = {}) {
+  if (force || wait || !analyticsLast) return refreshAnalytics(force);
+  const age = Date.now() - analyticsLast.at;
+  if (age > 15_000) refreshAnalytics(false).catch(() => {});
+  return { ...analyticsLast.payload, stale: age > 15_000, cacheAgeMs: age };
+}
+// 预热：daemon 启动后先在 worker 里算一次，用户首次打开即命中缓存
+setTimeout(() => refreshAnalytics(false).catch(() => {}), 3000).unref?.();
 import { CdpPageClient, discoverT3CodeTargets } from './cdp.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import {
@@ -326,7 +396,8 @@ function startHttpServer() {
       if (pathname === '/api/analytics' && req.method === 'GET') {
         try {
           const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-          const payload = getTokenAnalyticsSnapshot({ force });
+          const wait = url.searchParams.get('wait') === '1';
+          const payload = await getAnalyticsSnapshotAsync({ force, wait });
           sendJson(res, 200, payload, origin);
         } catch (err) {
           sendJson(res, 500, { ok: false, error: String(err?.message || err) }, origin);

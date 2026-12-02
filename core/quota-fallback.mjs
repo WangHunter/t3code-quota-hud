@@ -3,7 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { CdpPageClient } from './cdp.mjs';
-import { classifyWindowSpan, extractAntigravityPoolKey, remainingPctFromWindow } from './quota-logic.mjs';
+import { clampPct, classifyWindowSpan, extractAntigravityPoolKey, remainingPctFromWindow } from './quota-logic.mjs';
 
 const levelDbCache = {
   sig: '',
@@ -213,6 +213,172 @@ function httpGetJson(url, timeoutMs = 1200) {
   });
 }
 
+export function parseBeautifyResetText(text, nowMs = Date.now()) {
+  const s = String(text || '').trim();
+  if (!s || /^(?:满额|full|ready)$/i.test(s)) return null;
+  if (/^(?:即将重置|<1\s*(?:m|min|分钟))/i.test(s)) return nowMs + 30_000;
+
+  const daysM = s.match(/(\d+)\s*(?:天|d)/i);
+  const hoursM = s.match(/(\d+)\s*(?:小时|h)/i);
+  const minsM = s.match(/(\d+)\s*(?:分钟?|m(?!o))/i);
+  const hasRel = Boolean(daysM || hoursM || minsM);
+  const relMs =
+    ((Number(daysM?.[1] || 0) * 24 + Number(hoursM?.[1] || 0)) * 60 + Number(minsM?.[1] || 0)) * 60_000;
+
+  const clockM = s.match(/\(\s*(?:(\d{1,2})[-/](\d{1,2})\s+)?(\d{1,2}):(\d{2})\s*\)/);
+  if (clockM) {
+    const hh = Number(clockM[3]);
+    const mm = Number(clockM[4]);
+    if (Number.isInteger(hh) && hh >= 0 && hh <= 23 && Number.isInteger(mm) && mm >= 0 && mm <= 59) {
+      const nowDate = new Date(nowMs);
+      const targetApprox = hasRel ? nowMs + relMs : nowMs;
+      const candidates = [];
+      if (clockM[1] && clockM[2]) {
+        const mon = Number(clockM[1]) - 1;
+        const day = Number(clockM[2]);
+        for (const yrOff of [-1, 0, 1]) {
+          const ts = new Date(nowDate.getFullYear() + yrOff, mon, day, hh, mm, 0, 0).getTime();
+          if (Number.isFinite(ts)) candidates.push(ts);
+        }
+      } else {
+        for (const dayOff of [-1, 0, 1, 2]) {
+          const ts = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + dayOff, hh, mm, 0, 0).getTime();
+          if (Number.isFinite(ts)) candidates.push(ts);
+        }
+      }
+      if (candidates.length > 0) {
+        const eligible = hasRel ? candidates : candidates.filter((ts) => ts + 60_000 > nowMs);
+        const pool = eligible.length > 0 ? eligible : candidates;
+        pool.sort((a, b) => Math.abs(a - targetApprox) - Math.abs(b - targetApprox));
+        const best = pool[0];
+        if (best + 60_000 > nowMs) {
+          return Math.max(nowMs + 15_000, best + 30_000);
+        }
+        return best + 30_000;
+      }
+    }
+  }
+
+  return hasRel ? nowMs + relMs : null;
+}
+
+export function normalizeAntigravityBeautifyQuota(groups, { nowMs = Date.now(), cacheAccount = null } = {}) {
+  if (!Array.isArray(groups) || groups.length === 0) return null;
+
+  const cacheWindows = Array.isArray(cacheAccount?.windows) ? cacheAccount.windows : [];
+  const windows = [];
+
+  for (const g of groups) {
+    if (!g || typeof g !== 'object' || !Array.isArray(g.rows)) continue;
+    const groupName = String(g.name || '').trim();
+    for (const r of g.rows) {
+      if (!r || typeof r !== 'object') continue;
+      const pctExact = clampPct(Number(r.remainingPct));
+      if (pctExact === null) continue;
+      const remainingPct = Math.round(pctExact);
+      const label = String(r.label || '').trim();
+      const span = /周|weekly|7d/i.test(label)
+        ? 'weekly'
+        : /5\s*(?:小时|h|hour)/i.test(label)
+          ? '5h'
+          : classifyWindowSpan({ label });
+      const pool = /claude\s*(?:&|and|\/)\s*gpt|\b3p\b|third.?party/i.test(groupName)
+        ? '3p'
+        : extractAntigravityPoolKey({ id: '', label: `${groupName} ${label}` });
+      const windowDurationMins = span === 'weekly' ? 10080 : span === '5h' ? 300 : null;
+      let resetMs = parseBeautifyResetText(r.resetText, nowMs);
+      if (resetMs !== null) {
+        const matched = cacheWindows.find(
+          (cw) => cw.pool === pool && cw.span === span && cw.resetMs && Math.abs(cw.resetMs - resetMs) <= 120_000
+        );
+        if (matched) resetMs = matched.resetMs;
+      }
+
+      windows.push({
+        id: `${pool}-${span}`,
+        label: label || (span === 'weekly' ? 'Weekly Limit Remaining' : span === '5h' ? 'Five Hour Limit Remaining' : groupName),
+        span,
+        pool,
+        remainingPct,
+        remainingPctExact: pctExact,
+        usedPercent: Math.round(100 - remainingPct),
+        resetMs,
+        windowDurationMins,
+        modelIds: null
+      });
+    }
+  }
+
+  if (windows.length === 0) return null;
+
+  return {
+    id: 'antigravity',
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    displayName: 'Antigravity',
+    enabled: true,
+    unavailableReason: null,
+    unavailableMessage: null,
+    windows,
+    resetCredits: null,
+    credentialFingerprint: null,
+    updatedAt: new Date(nowMs).toISOString(),
+    localProfile: cacheAccount?.localProfile || null,
+    sourceKind: 'antigravity-beautify-dom'
+  };
+}
+
+export function pickPreferredAntigravityAccount(beautifyAccount, cacheAccount, nowMs = Date.now()) {
+  if (!beautifyAccount) return cacheAccount || null;
+  if (!cacheAccount) return beautifyAccount;
+
+  const cacheUpdatedMs = cacheAccount.updatedAt ? Date.parse(cacheAccount.updatedAt) : NaN;
+  const cacheIsFresh = Number.isFinite(cacheUpdatedMs) && nowMs - cacheUpdatedMs <= 90_000;
+  const cacheWindows = Array.isArray(cacheAccount.windows) ? cacheAccount.windows : [];
+  const allMatch =
+    cacheWindows.length >= beautifyAccount.windows.length &&
+    beautifyAccount.windows.every((bw) =>
+      cacheWindows.some((cw) => cw.pool === bw.pool && cw.span === bw.span && cw.remainingPct === bw.remainingPct)
+    );
+
+  if (cacheIsFresh && allMatch) {
+    return cacheAccount;
+  }
+
+  if (!beautifyAccount.localProfile && cacheAccount.localProfile) {
+    return { ...beautifyAccount, localProfile: cacheAccount.localProfile };
+  }
+  return beautifyAccount;
+}
+
+const READ_BEAUTIFY_QUOTA_EXPR = `(() => {
+  const box = document.getElementById('quotaList');
+  if (!box) return null;
+  const groups = [];
+  for (const card of box.children) {
+    const titleEl = card.firstElementChild;
+    const name = titleEl ? titleEl.textContent.trim() : '';
+    const rows = [];
+    for (const row of card.querySelectorAll('.bar-row')) {
+      const spans = row.querySelectorAll('.bar-head span');
+      const left = spans[0] ? spans[0].textContent.trim() : '';
+      const right = spans[1] ? spans[1].textContent.trim() : '';
+      const pctMatch = left.match(/(\\d+(?:\\.\\d+)?)\\s*%/);
+      let pct = pctMatch ? Number(pctMatch[1]) : NaN;
+      if (!Number.isFinite(pct)) {
+        const fill = row.querySelector('.bar-fill');
+        const wMatch = fill && fill.style && fill.style.width ? fill.style.width.match(/(\\d+(?:\\.\\d+)?)\\s*%/) : null;
+        if (wMatch) pct = Number(wMatch[1]);
+      }
+      if (!Number.isFinite(pct)) continue;
+      const label = left.replace(/\\s*[·•]?\\s*\\d+(?:\\.\\d+)?\\s*%.*$/, '').trim();
+      rows.push({ label, remainingPct: pct, resetText: right });
+    }
+    if (rows.length > 0) groups.push({ name, rows });
+  }
+  return groups.length > 0 ? groups : null;
+})()`;
+
 async function readAntigravityQuotaFromLiveCdp() {
   for (const portFile of getAntigravityPortFiles()) {
     try {
@@ -220,21 +386,66 @@ async function readAntigravityQuotaFromLiveCdp() {
       if (!Number.isInteger(port) || port <= 0) continue;
       const list = await httpGetJson(`http://127.0.0.1:${port}/json/list`, 1000);
       if (!Array.isArray(list)) continue;
-      const page = list.find(
-        (t) => t && t.type === 'page' && t.webSocketDebuggerUrl && !String(t.url || '').startsWith('devtools://')
+
+      const pageTargets = list.filter(
+        (t) =>
+          t &&
+          t.type === 'page' &&
+          t.webSocketDebuggerUrl &&
+          !/^(?:devtools|data|about):/i.test(String(t.url || ''))
       );
-      if (!page) continue;
-      const client = new CdpPageClient({ id: page.id, wsUrl: page.webSocketDebuggerUrl });
-      try {
-        await client.connect(1200);
-        const raw = await client.evaluate(`localStorage.getItem('ag-quota-cache-v1')`);
-        if (raw && typeof raw === 'string') {
-          const acc = normalizeAntigravityCachePayload(JSON.parse(raw));
-          if (acc) return acc;
+      const beautifyTargets = list.filter(
+        (t) => t && t.webSocketDebuggerUrl && String(t.url || '').includes('agy-beautify')
+      );
+
+      let cacheAccount = null;
+      for (const page of pageTargets) {
+        const client = new CdpPageClient({ id: page.id, wsUrl: page.webSocketDebuggerUrl });
+        try {
+          await client.connect(1200);
+          const raw = await client.evaluate(`localStorage.getItem('ag-quota-cache-v1')`);
+          if (raw && typeof raw === 'string') {
+            const acc = normalizeAntigravityCachePayload(JSON.parse(raw));
+            if (acc) {
+              cacheAccount = acc;
+              break;
+            }
+          }
+        } catch {
+          // try next page target
+        } finally {
+          client.close();
         }
-      } finally {
-        client.close();
       }
+
+      let beautifyGroups = null;
+      for (const target of beautifyTargets) {
+        const client = new CdpPageClient({ id: target.id, wsUrl: target.webSocketDebuggerUrl });
+        try {
+          await client.connect(1200);
+          const groups = await client.evaluate(READ_BEAUTIFY_QUOTA_EXPR);
+          if (Array.isArray(groups) && groups.length > 0) {
+            beautifyGroups = groups;
+            break;
+          }
+        } catch {
+          // try next beautify target
+        } finally {
+          client.close();
+        }
+      }
+
+      if (beautifyGroups) {
+        const fallbackCache = cacheAccount || readAntigravityQuotaFromLevelDb();
+        const beautifyAccount = normalizeAntigravityBeautifyQuota(beautifyGroups, {
+          nowMs: Date.now(),
+          cacheAccount: fallbackCache
+        });
+        const picked = pickPreferredAntigravityAccount(beautifyAccount, fallbackCache);
+        if (picked) return picked;
+      }
+
+      if (cacheAccount) return cacheAccount;
     } catch {
       // Antigravity not open or CDP unavailable
     }

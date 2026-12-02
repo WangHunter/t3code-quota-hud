@@ -49,7 +49,7 @@ test('config merge, save, and reload round-trip', () => {
     assert.equal(clamped.quota.warnThresholdPct, 80);
     assert.equal(clamped.analytics.currency, 'USD');
     assert.equal(clamped.analytics.usdToCnyRate, 7.25);
-    assert.equal(clamped.analytics.defaultRangeDays, 30);
+    assert.equal(clamped.analytics.defaultRangeDays, 1);
     assert.equal(clamped.analytics.defaultMetric, 'cost');
     const profile = { instanceId: 'antigravity', fingerprint: 'test-fingerprint', plan: 'Pro', maskedEmail: 'te***@example.com' };
     assert.deepEqual(mergeConfig({ quota: { antigravityProfile: profile } }).quota.antigravityProfile, profile);

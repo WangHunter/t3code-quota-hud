@@ -6,7 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   extractLastJsonAfterKey,
+  normalizeAntigravityBeautifyQuota,
   normalizeAntigravityCachePayload,
+  parseBeautifyResetText,
+  pickPreferredAntigravityAccount,
   readAntigravityQuotaFromLevelDb
 } from '../core/quota-fallback.mjs';
 
@@ -128,4 +131,89 @@ test('quota fallback preserves the Antigravity desktop Claude/GPT windows', () =
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('parseBeautifyResetText parses relative durations, wall-clock resets, and full states', () => {
+  const now = new Date(2026, 11, 2, 15, 14, 0, 0).getTime();
+
+  assert.equal(parseBeautifyResetText('满额', now), null);
+  assert.equal(parseBeautifyResetText('', now), null);
+  assert.equal(parseBeautifyResetText('即将重置', now), now + 30_000);
+
+  const reset5h = parseBeautifyResetText('19m 后 (15:33)', now);
+  assert.equal(reset5h, new Date(2026, 11, 2, 15, 33, 30, 0).getTime());
+
+  const resetWeekly = parseBeautifyResetText('6天19h 后 (12-09 10:33)', now);
+  assert.equal(resetWeekly, new Date(2026, 11, 9, 10, 33, 30, 0).getTime());
+
+  const relOnly = parseBeautifyResetText('2h15m 后', now);
+  assert.equal(relOnly, now + (2 * 60 + 15) * 60_000);
+});
+
+test('normalizeAntigravityBeautifyQuota normalizes pools, inherits profile/exact resets, and prefers fresher live DOM', () => {
+  const now = new Date(2026, 11, 2, 15, 14, 0, 0).getTime();
+  const staleCache = normalizeAntigravityCachePayload({
+    v: 1,
+    updatedAtSec: Math.floor((now - 26 * 60_000) / 1000),
+    account: { tierLabel: 'Pro', maskedEmail: 'wa***@gmail.com' },
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.963155, resetSec: Math.floor(new Date(2026, 11, 9, 10, 33, 55, 0).getTime() / 1000) },
+          { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.88262, resetSec: Math.floor(new Date(2026, 11, 2, 15, 33, 55, 0).getTime() / 1000) }
+        ]
+      },
+      {
+        displayName: 'Claude and GPT models',
+        buckets: [
+          { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0, resetSec: Math.floor(new Date(2026, 11, 2, 15, 54, 22, 0).getTime() / 1000) },
+          { bucketId: '3p-5h', window: '5h', remainingFraction: 1, resetSec: null }
+        ]
+      }
+    ]
+  });
+
+  const beautify = normalizeAntigravityBeautifyQuota([
+    {
+      name: 'Gemini Models',
+      rows: [
+        { label: '5 小时', remainingPct: 76, resetText: '19m 后 (15:33)' },
+        { label: '周额度', remainingPct: 93, resetText: '6天19h 后 (12-09 10:33)' }
+      ]
+    },
+    {
+      name: 'Claude and GPT models',
+      rows: [
+        { label: '5 小时', remainingPct: 100, resetText: '满额' },
+        { label: '周额度', remainingPct: 0, resetText: '40m 后 (15:54)' }
+      ]
+    }
+  ], { nowMs: now, cacheAccount: staleCache });
+
+  assert.equal(beautify.sourceKind, 'antigravity-beautify-dom');
+  assert.deepEqual(beautify.localProfile, { plan: 'Pro', maskedEmail: 'wa***@gmail.com' });
+  assert.equal(beautify.windows.find((w) => w.id === 'gemini-5h').remainingPct, 76);
+  assert.equal(beautify.windows.find((w) => w.id === 'gemini-5h').resetMs, new Date(2026, 11, 2, 15, 33, 55, 0).getTime());
+  assert.equal(beautify.windows.find((w) => w.id === 'gemini-weekly').remainingPct, 93);
+  assert.equal(beautify.windows.find((w) => w.id === '3p-weekly').pool, '3p');
+  assert.equal(beautify.windows.find((w) => w.id === '3p-weekly').resetMs, new Date(2026, 11, 2, 15, 54, 22, 0).getTime());
+
+  // Stale cache (26m old) must yield to live beautify data
+  const pickedStale = pickPreferredAntigravityAccount(beautify, staleCache, now);
+  assert.equal(pickedStale.sourceKind, 'antigravity-beautify-dom');
+
+  // Fresh cache with identical rounded values preserves 0.1% precision
+  const freshMatchingCache = {
+    ...staleCache,
+    updatedAt: new Date(now - 20_000).toISOString(),
+    windows: staleCache.windows.map((w) => (
+      w.id === 'gemini-5h' ? { ...w, remainingPct: 76, remainingPctExact: 76.4 }
+      : w.id === 'gemini-weekly' ? { ...w, remainingPct: 93, remainingPctExact: 93.2 }
+      : w
+    ))
+  };
+  const pickedFresh = pickPreferredAntigravityAccount(beautify, freshMatchingCache, now);
+  assert.equal(pickedFresh.sourceKind, 'antigravity-local-cache');
+  assert.equal(pickedFresh.windows.find((w) => w.id === 'gemini-5h').remainingPctExact, 76.4);
 });

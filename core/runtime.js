@@ -1787,16 +1787,22 @@
 
     const header = document.querySelector('[data-chat-header]');
     if (!header) return;
+    // 挂到标题行容器内（面包屑右侧）。T3 的 header 右侧 padding 区域是被固定定位的窗口/工作区控制按钮占用的，
+    // 直接 append 到 header 末尾会与这些按钮重叠。
+    const host =
+      [...header.children].find(
+        (el) => el.tagName === 'DIV' && el.classList.contains('flex-1') && el.classList.contains('min-w-0')
+      ) || header;
 
     let pill = existing;
-    if (!pill || !header.contains(pill)) {
+    if (!pill || pill.parentElement !== host) {
       pill?.remove();
       pill = document.createElement('button');
       pill.id = HEADER_PILL_ID;
       pill.type = 'button';
       pill.setAttribute('data-t3lui-owned', '1');
       pill.addEventListener('click', () => toggleQuotaPopover(pill));
-      header.appendChild(pill);
+      host.appendChild(pill);
     }
 
     const tr = t();
@@ -2123,7 +2129,7 @@
     let timer;
     try {
       await new Promise((resolve) => {
-        timer = setTimeout(resolve, 8000);
+        timer = setTimeout(resolve, 3000);
         const check = () => {
           const result = registry.get(atom);
           if (result?.waiting) return;
@@ -2142,6 +2148,20 @@
   async function fetchTokenAnalyticsData({ force = false, refresh = false } = {}) {
     if (!A) return;
     const ttlMs = 60_000;
+    // 1) 先用本地持久化的上次结果立即渲染（stale-while-revalidate）
+    if (!state.analyticsPayload) {
+      try {
+        const raw = window.localStorage?.getItem('t3lui-analytics-last');
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (saved?.payload?.ok) {
+            state.analyticsPayload = saved.payload;
+            state.analyticsFetchedAt = 0; // 视为过期，仍会后台刷新
+            renderAnalyticsDashboard();
+          }
+        }
+      } catch {}
+    }
     if (!force && !refresh && state.analyticsPayload && Date.now() - state.analyticsFetchedAt < ttlMs) {
       renderAnalyticsDashboard();
       return;
@@ -2150,15 +2170,29 @@
     state.analyticsLoading = true;
     state.analyticsError = '';
     updateAnalyticsHeaderStatus();
-    try {
-      // Use T3's native local usage scan before reading its cache in the daemon.
-      await refreshNativeUsageCache().catch(() => {});
-      const payload = await daemonFetch(`/api/analytics${force ? '?force=1' : ''}`);
+    const apply = (payload) => {
       if (payload?.ok) {
         state.analyticsPayload = payload;
         state.analyticsFetchedAt = Date.now();
-      } else {
-        state.analyticsError = payload?.error || 'Failed to load analytics';
+        try { window.localStorage?.setItem('t3lui-analytics-last', JSON.stringify({ at: Date.now(), payload })); } catch {}
+        return true;
+      }
+      state.analyticsError = payload?.error || 'Failed to load analytics';
+      return false;
+    };
+    const strict = force || refresh;
+    try {
+      // 2) 立即向 daemon 取数（可能是秒回的缓存）；T3 原生用量扫描并行执行，完成后再静默刷新
+      const nativeP = refreshNativeUsageCache().then(() => true, () => false);
+      const first = await daemonFetch(`/api/analytics${force ? '?force=1' : strict ? '?wait=1' : ''}`);
+      apply(first);
+      state.analyticsLoading = false;
+      renderAnalyticsDashboard();
+      const nativeDone = await Promise.race([nativeP, new Promise((r) => setTimeout(() => r(false), 3000))]);
+      if (nativeDone || first?.stale) {
+        state.analyticsLoading = true;
+        updateAnalyticsHeaderStatus();
+        apply(await daemonFetch('/api/analytics?wait=1'));
       }
     } catch (err) {
       state.analyticsError = String(err?.message || err);
@@ -2169,7 +2203,13 @@
   }
 
   function setAnalyticsActive(active) {
+    const wasActive = state.analyticsActive;
     state.analyticsActive = Boolean(active);
+    // 每次重新进入统计页，会话明细恢复为默认的"最近活跃"排序（避免上次点洞察卡留下的排序残留）
+    if (state.analyticsActive && !wasActive && state.taUi && A) {
+      state.taUi.sort = A.DEFAULT_SESSION_SORT;
+      state.taUi.lowCacheOnly = false;
+    }
     const nav = findSettingsNav();
     const navBtn = document.getElementById(TA_NAV_BTN_ID);
     const panel = document.getElementById(TA_PANEL_ID);
@@ -2261,7 +2301,6 @@
               <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'weighted' ? 'is-active' : ''}" data-m="weighted" title="${esc(ta.metricHints.weighted)}">${esc(ta.metricWeighted)}</button>
               <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'billable' ? 'is-active' : ''}" data-m="billable" title="${esc(ta.metricHints.billable)}">${esc(ta.metricBillable)}</button>
               <button type="button" class="t3lui-ta-seg-btn ${ui.metric === 'calls' ? 'is-active' : ''}" data-m="calls" title="${esc(ta.metricHints.calls)}">${esc(ta.metricCalls)}</button>
-              <button type="button" id="t3lui-ta-metric-help" class="t3lui-ta-help-dot" aria-label="${esc(ta.metricGuideTitle)}">?</button>
             </div>
             <div class="t3lui-ta-seg" id="t3lui-ta-range-sw">
               <button type="button" class="t3lui-ta-seg-btn ${ui.rangeDays === 1 ? 'is-active' : ''}" data-r="1">${esc(ta.range1)}</button>
@@ -2281,6 +2320,9 @@
 
         <div id="t3lui-ta-metric-desc" class="t3lui-ta-metric-hint-bar" hidden></div>
 
+        <!-- 全局 KPI：不随标签页切换，放在标签页上方，让标签页紧贴它所控制的内容 -->
+        <div id="t3lui-ta-kpis" class="t3lui-ta-kpis"></div>
+
         <div class="t3lui-ta-subnav">
           <div class="t3lui-ta-tabs" id="t3lui-ta-tabs">
             <button type="button" class="t3lui-ta-tab-btn ${(ui.activeTab || 'overview') === 'overview' ? 'is-active' : ''}" data-tab="overview">${esc(ta.tabOverview)}</button>
@@ -2294,8 +2336,6 @@
             <button type="button" id="t3lui-ta-clear-filters" class="t3lui-ta-clear-btn" disabled>${esc(ta.clearFilters)}</button>
           </div>
         </div>
-
-        <div id="t3lui-ta-kpis" class="t3lui-ta-kpis"></div>
 
         <!-- TAB 1: OVERVIEW -->
         <div class="t3lui-ta-tab-pane" data-ta-tab="overview">

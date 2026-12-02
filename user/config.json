@@ -3,7 +3,7 @@
   "language": "zh-CN",
   "modules": {
     "quotaBar": true,
-    "headerPoolPill": true,
+    "headerPoolPill": false,
     "telemetryPill": true,
     "tokenAnalytics": true,
     "shortcutAutoHeal": true,
@@ -26,7 +26,7 @@
   "analytics": {
     "currency": "USD",
     "usdToCnyRate": 7.25,
-    "defaultRangeDays": 30,
+    "defaultRangeDays": 1,
     "defaultMetric": "cost"
   }
 }

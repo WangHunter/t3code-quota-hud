@@ -55,7 +55,7 @@ export function createDefaultAnalyticsState(cfg = {}) {
     : 'cost';
   const rangeDays = [1, 7, 30, 90, 365].includes(Number(analyticsCfg.defaultRangeDays))
     ? Number(analyticsCfg.defaultRangeDays)
-    : 30;
+    : 1;
   const currency = analyticsCfg.currency === 'CNY' ? 'CNY' : 'USD';
   return {
     metric,
