@@ -1,9 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createEmptyTotals, toLocalDateStr } from './analytics-logic.mjs';
+import { isFreeCodexReview, readCodexReviewBilling } from './codex-review-billing.mjs';
+import { getMagpieUsagePath, loadMagpiePricingIndex, resolveMagpiePricing } from './magpie-pricing.mjs';
+import {
+  computeRelayBillingDirSig,
+  loadRelayBillingIndex,
+  resolveRelayBilling
+} from './relay-billing.mjs';
 import {
   getAntigravityConversationDirs,
   getPluginAnalyticsCachePath,
+  getPluginBillingDir,
   getT3ModelRatesPath,
   getT3SettingsPath,
   getT3StateDbPath,
@@ -28,7 +36,7 @@ try {
   DatabaseSync = null;
 }
 
-const ANALYTICS_INDEX_VERSION = 5;
+const ANALYTICS_INDEX_VERSION = 6;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const BUILTIN_SLASH_CMDS = new Set(['model', 'effort', 'clear', 'help', 'status', 'exit', 'quit']);
 const KNOWN_VENDOR_SLASH_RE = /^(openai|anthropic|google|gemini|xai)\//i;
@@ -318,7 +326,7 @@ export function resolveModelRate(modelName, rateModelName, ratesIndex) {
     if (directHit) return directHit;
 
     // 2. If name contains '/', only known vendor prefixes may strip to standard base name.
-    //    Third-party relay/router prefixes (e.g. group/, auto/, claude-0-3/) stay unpriced unless explicitly overridden/aliased.
+    //    Relay aliases are resolved separately against usage records.
     for (const candidate of aliased !== origLower ? [aliased, origLower] : [origLower]) {
       if (candidate.includes('/')) {
         if (KNOWN_VENDOR_SLASH_RE.test(candidate)) {
@@ -391,8 +399,8 @@ export function computeCallCostAndSavings(tokens, rate, reportedCostUsd = null, 
   const speed = options?.speed;
   const isFast = speed === 1 || speed === true || speed === 'fast' || speed === 'priority';
 
-  const reported = Number(reportedCostUsd);
-  const hasReported = Number.isFinite(reported) && reported > 0;
+  const reported = reportedCostUsd == null ? NaN : Number(reportedCostUsd);
+  const hasReported = Number.isFinite(reported) && reported >= 0;
   const tier = selectRateTierForCall(rate, { inTok, crTok, cwTok }, { speed });
 
   if (!tier) {
@@ -415,7 +423,7 @@ export function computeCallCostAndSavings(tokens, rate, reportedCostUsd = null, 
 
   return {
     costUsd: hasReported ? reported : calcCost,
-    saveUsd,
+    saveUsd: hasReported && reported === 0 ? 0 : saveUsd,
     unpriced: 0,
     isFast,
     breakdown: {
@@ -1143,9 +1151,10 @@ export function buildFiveHourBlocks(recentEvents = [], nowMs = Date.now()) {
         fastCalls: cur.fastCalls,
         save: cur.save,
         unpriced: cur.unpriced,
+        estimated: cur.estimated,
         topModels,
         modelCosts: models
-          .map(([model, { calls, cost, unpriced }]) => ({ model, calls, cost, unpriced }))
+          .map(([model, { calls, cost, unpriced, estimated }]) => ({ model, calls, cost, unpriced, estimated }))
           .sort((a, b) => b.cost - a.cost || b.calls - a.calls || a.model.localeCompare(b.model))
       });
       cur = null;
@@ -1179,6 +1188,7 @@ export function buildFiveHourBlocks(recentEvents = [], nowMs = Date.now()) {
           fastCalls: 0,
           save: 0,
           unpriced: 0,
+          estimated: 0,
           models: new Map()
         };
       }
@@ -1197,13 +1207,15 @@ export function buildFiveHourBlocks(recentEvents = [], nowMs = Date.now()) {
       cur.fastCalls += Number(ev.fastCalls || 0);
       cur.save += Number(ev.saveUsd || 0);
       cur.unpriced += Number(ev.unpriced || 0);
+      cur.estimated += Number(ev.estimated || 0);
       if (ev.tsMs > cur.lastCallMs) cur.lastCallMs = ev.tsMs;
       if (ev.model) {
-        const metrics = cur.models.get(ev.model) || { calls: 0, cost: 0, unpriced: 0, score: 0 };
+        const metrics = cur.models.get(ev.model) || { calls: 0, cost: 0, unpriced: 0, estimated: 0, score: 0 };
         const cost = Number(ev.costUsd || 0);
         metrics.calls += Number(ev.calls || 1);
         metrics.cost += cost;
         metrics.unpriced += Number(ev.unpriced || 0);
+        metrics.estimated += Number(ev.estimated || 0);
         metrics.score += cost + (Number(ev.inTok || 0) + Number(ev.outTok || 0)) * 1e-9;
         cur.models.set(ev.model, metrics);
       }
@@ -1229,6 +1241,10 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     : options.modelRatesPath ? '' : getT3SettingsPath();
   const stateDbPath = options.stateDbPath || getT3StateDbPath();
   const scanCachePath = options.usageScanCachePath || getT3UsageScanCachePath();
+  const magpiePath = options.magpieUsagePath ?? (options.usageScanCachePath ? '' : getMagpieUsagePath());
+  const magpieSig = magpiePath ? getFileSig(magpiePath) : '';
+  const billingDir = options.billingDir ?? (options.usageScanCachePath ? '' : getPluginBillingDir());
+  const billingSig = billingDir ? computeRelayBillingDirSig(billingDir) : '';
   const agDirs = options.antigravityDirs || getAntigravityConversationDirs();
 
   const snapshotKey = [
@@ -1237,6 +1253,10 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     settingsPath ? getFileSig(settingsPath) : '',
     getFileSig(stateDbPath, true),
     getFileSig(scanCachePath),
+    magpiePath,
+    magpieSig,
+    billingDir,
+    billingSig,
     computeAgDirsSig(agDirs),
     Math.floor(nowMs / 60_000) // refresh recentBurn 5h/24h window at least once per minute
   ].join('||');
@@ -1327,6 +1347,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
     f.cost += metrics.costUsd;
     f.save += metrics.saveUsd;
     f.unpriced += metrics.unpriced;
+    f.estimated += metrics.estimated || 0;
     f.ttftSum += metrics.ttftSum || 0;
     f.ttftN += metrics.ttftN || 0;
     f.streamSecSum += metrics.streamSecSum || 0;
@@ -1496,6 +1517,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       sessTotals.w += weighted;
       sessTotals.cost += costUsd;
       sessTotals.save += saveUsd;
+      sessTotals.unpriced += unpriced;
       sessTotals.ttftSum += metrics.ttftSum;
       sessTotals.ttftN += metrics.ttftN;
       sessTotals.streamSecSum += metrics.streamSecSum;
@@ -1587,6 +1609,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       w: sessTotals.w,
       cost: sessTotals.cost,
       save: sessTotals.save,
+      unpriced: sessTotals.unpriced,
       avgTtftSec: sessTotals.ttftN > 0 ? sessTotals.ttftSum / sessTotals.ttftN : null,
       avgTps: sessTotals.streamSecSum > 0.1 && sessTotals.streamOutSum > 0 ? sessTotals.streamOutSum / sessTotals.streamSecSum : null,
       activeDays: activeDates.size,
@@ -1598,6 +1621,9 @@ export function getTokenAnalyticsSnapshot(options = {}) {
 
   // 2. Parse T3 Code usage-scan-cache-v*.json (Codex, Claude, Grok, Pi)
   const scanCache = scanCachePath ? loadScanCacheCached(scanCachePath) : null;
+  const magpiePricing = scanCache ? loadMagpiePricingIndex(magpiePath, magpieSig) : null;
+  const relayBilling = scanCache ? loadRelayBillingIndex(billingDir, billingSig) : null;
+  const usedBillingRows = new Set();
 
   let scanFilesCount = 0;
   const dedupeSeen = new Set();
@@ -1619,6 +1645,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       if (allRecords.length === 0) continue;
 
       let headMeta = null;
+      let reviewBilling;
       const ensureHeadMeta = () => {
         if (headMeta === null) {
           headMeta =
@@ -1653,14 +1680,54 @@ export function getTokenAnalyticsSnapshot(options = {}) {
         const rsTok = Math.max(0, outTok - thTok);
         if (inTok + crTok + cwTok + outTok <= 0) continue;
 
-        const reportedCost = rec[9] !== null && rec[9] !== undefined ? Number(rec[9]) : null;
+        const reportedCost = Number.isFinite(rec[9]) && rec[9] >= 0 ? rec[9] : null;
         const speed = Number(rec[10] || 0);
         const rateModel = rec[11] !== null && rec[11] !== undefined ? String(modelsTable[rec[11]] || '') : '';
         const modelCalls = Number(rec[14] || 1) || 1;
 
         const tokens = { inTok, crTok, cwTok, outTok, calls: modelCalls };
         const { rate } = resolveModelRate(model, rateModel, ratesIndex);
-        const { costUsd, saveUsd, unpriced, isFast, breakdown } = computeCallCostAndSavings(tokens, rate, reportedCost, { speed });
+        const isAutoReview = provider === 'codex' && model === 'codex-auto-review';
+        let routed = !rate && reportedCost === null && (model.includes('/') || isAutoReview)
+          ? resolveMagpiePricing(magpiePricing, { provider, model, sessionId, tsMs, tokens })
+          : null;
+        let pricingRate = rate || (routed ? resolveModelRate(routed.model, '', ratesIndex).rate : null);
+        let knownCost = reportedCost ?? routed?.reportedCost;
+        if (isAutoReview && !pricingRate && knownCost == null) {
+          if (reviewBilling === undefined) {
+            const sig = getFileSig(filePath);
+            diskIndex.reviewBilling ??= {};
+            const cached = diskIndex.reviewBilling[filePath];
+            if (sig && cached?.sig === sig) {
+              reviewBilling = cached.evidence;
+            } else {
+              reviewBilling = sig ? readCodexReviewBilling(filePath) : null;
+              if (reviewBilling) {
+                diskIndex.reviewBilling[filePath] = { sig, evidence: reviewBilling };
+                dirtyDiskIndex = true;
+              }
+            }
+          }
+          if (isFreeCodexReview(reviewBilling, tsMs, tokens, thTok)) knownCost = 0;
+        }
+        if (!pricingRate && knownCost == null && relayBilling) {
+          const billMatch = resolveRelayBilling(
+            relayBilling,
+            { provider, model, sessionId, tsMs, tokens },
+            usedBillingRows
+          );
+          if (billMatch) {
+            routed = billMatch;
+            knownCost = billMatch.reportedCost;
+            if (knownCost == null && billMatch.model) {
+              pricingRate = resolveModelRate(billMatch.model, '', ratesIndex).rate;
+            }
+          }
+        }
+        const { costUsd, saveUsd, unpriced, isFast, breakdown } = computeCallCostAndSavings(
+          tokens, pricingRate, knownCost, { speed }
+        );
+        const estimated = routed?.estimated && pricingRate ? modelCalls : 0;
         const weighted = computeWeightedTokens(tokens);
 
         const t3Thread = t3Meta.byNativeId.get(sessionId) || t3Meta.byThreadId.get(sessionId) || null;
@@ -1675,7 +1742,7 @@ export function getTokenAnalyticsSnapshot(options = {}) {
         }
         if (!projInfo) projInfo = { projectKey: '__unassigned__', projectName: 'Unassigned' };
 
-        const scenario = isSubagent ? 'subagent' : cwTok > 0 || modelCalls > 1 ? 'tools' : 'chat';
+        const scenario = isAutoReview ? 'internal' : isSubagent ? 'subagent' : cwTok > 0 || modelCalls > 1 ? 'tools' : 'chat';
 
         addFactAndHour({
           date: dStr,
@@ -1697,7 +1764,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
             weighted,
             costUsd,
             saveUsd,
-            unpriced
+            unpriced,
+            estimated
           }
         });
         recordRecentBurn(provider, tsMs, tokens, weighted, costUsd);
@@ -1720,7 +1788,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
             outCost: breakdown.outCost,
             fastCalls: isFast ? modelCalls : 0,
             saveUsd,
-            unpriced
+            unpriced,
+            estimated
           });
         }
 
@@ -1767,6 +1836,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
         agg.w += weighted;
         agg.cost += costUsd;
         agg.save += saveUsd;
+        agg.unpriced += unpriced;
+        agg.estimated += estimated;
         agg.models.add(model);
         agg.scenarios.add(scenario);
         agg.modelCounts.set(model, (agg.modelCounts.get(model) || 0) + inTok + outTok);
@@ -1820,6 +1891,8 @@ export function getTokenAnalyticsSnapshot(options = {}) {
       w: agg.w,
       cost: agg.cost,
       save: agg.save,
+      unpriced: agg.unpriced,
+      estimated: agg.estimated,
       avgTtftSec: null,
       avgTps: null,
       activeDays: agg.activeDates.size,

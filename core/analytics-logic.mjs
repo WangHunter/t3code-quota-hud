@@ -21,6 +21,7 @@ export function createEmptyTotals() {
     cost: 0,
     save: 0,
     unpriced: 0,
+    estimated: 0,
     ttftSum: 0,
     ttftN: 0,
     streamSecSum: 0,
@@ -41,6 +42,7 @@ export function addTotals(dst, src) {
   dst.cost += Number(src.cost || 0);
   dst.save += Number(src.save || 0);
   dst.unpriced += Number(src.unpriced || 0);
+  dst.estimated += Number(src.estimated || 0);
   dst.ttftSum += Number(src.ttftSum || 0);
   dst.ttftN += Number(src.ttftN || 0);
   dst.streamSecSum += Number(src.streamSecSum || 0);

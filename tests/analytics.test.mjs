@@ -40,6 +40,8 @@ import {
   loadT3TurnActivityIndex,
   resolveModelRate
 } from '../core/analytics.mjs';
+import { importRelayBillingFile, parseRelayBillingContent } from '../core/relay-billing.mjs';
+import { parseAntigravityConversationMetrics } from '../core/telemetry.mjs';
 
 function encodeVarint(num) {
   const bytes = [];
@@ -187,6 +189,267 @@ test('currency, token formatting, and cache rate helpers behave consistently', (
   assert.equal(formatCurrency(10, 'CNY', 7.25), '¥72.50');
   assert.equal(formatCurrency(0.005, 'USD', 7.25), '$0.0050');
   assert.equal(calcCacheRate({ inTok: 100, crTok: 900, cwTok: 0 }), 90);
+});
+
+test('analytics prices relay history from Magpie and retains unknown review costs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-relay-rates-'));
+  try {
+    const nowMs = new Date(2026, 11, 3, 12).getTime();
+    const ts = nowMs - 60_000;
+    const group = 'group/sol-relays';
+    const auto = 'auto/gpt-6.2-sol';
+    const review = 'codex-auto-review';
+    const scanPath = path.join(dir, 'scan.json');
+    const ratesPath = path.join(dir, 'rates.json');
+    const magpiePath = path.join(dir, 'usage.jsonl');
+    const snapshot = () => getTokenAnalyticsSnapshot({
+      nowMs,
+      cachePath: path.join(dir, 'index.json'),
+      stateDbPath: path.join(dir, 'no-state.sqlite'),
+      modelRatesPath: ratesPath,
+      usageScanCachePath: scanPath,
+      magpieUsagePath: magpiePath,
+      antigravityDirs: []
+    });
+    const rate = (input) => ({ input_cost_per_token: input, output_cost_per_token: input });
+    fs.writeFileSync(ratesPath, JSON.stringify({
+      'gpt-6.2-sol': rate(1e-6),
+      'claude-sonnet-5-5': rate(3e-6)
+    }));
+    fs.writeFileSync(scanPath, JSON.stringify({
+      models: [group, auto, review, 'group/mixed'],
+      sessions: ['session-a', 'session-b'],
+      files: {
+        [path.join(dir, 'session-a.jsonl')]: {
+          p: 'codex',
+          r: [
+            [ts, 0, 0, 1000, 500, 0, 10, 0],
+            [ts, 1, 0, 2000, 500, 0, 20, 0],
+            [ts, 2, 0, 3000, 0, 0, 30, 0],
+            [ts, 2, 0, 4000, 0, 0, 40, 0, null, 0],
+            [ts, 3, 0, 5000, 0, 0, 50, 0]
+          ]
+        }
+      }
+    }));
+    const routed = (req, served, session, input, out) => ({
+      t: new Date(ts - 20_000).toISOString(),
+      status: 200,
+      agent: 'codex',
+      req,
+      served,
+      native_session: session,
+      in: input,
+      cache_read: 500,
+      out
+    });
+    assert.equal(snapshot().facts.find((fact) => fact.m === group).unpriced, 1);
+    const records = [
+      routed(group, 'gpt-6.2-sol', 'session-b', 1000, 10),
+      { ...routed(group, 'claude-sonnet-5-5', 'session-a', 1000, 10), status: 429 },
+      routed(auto, 'claude-sonnet-5-5', 'session-a', 2000, 20),
+      routed(auto, 'gpt-6.2-sol', 'session-b', 2000, 20),
+      routed('group/mixed', 'gpt-6.2-sol', 'session-b', 5000, 50),
+      routed('group/mixed', 'claude-sonnet-5-5', 'session-b', 5000, 50)
+    ];
+    fs.writeFileSync(magpiePath, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+    const facts = new Map(snapshot().facts.map((fact) => [fact.m, fact]));
+    assert.equal(facts.get(group).unpriced, 0);
+    assert.equal(facts.get(group).estimated, 1);
+    assert.ok(Math.abs(facts.get(auto).cost - 0.00621) < 1e-9);
+    assert.equal(facts.get(auto).estimated, 0);
+    assert.equal(facts.get('group/mixed').unpriced, 1);
+    assert.equal(facts.get(review).unpriced, 1);
+    const billed = { ...routed(group, 'gpt-6.2-sol', 'session-a', 1000, 10), cost: 0 };
+    fs.appendFileSync(magpiePath, `${JSON.stringify(billed)}\n`);
+    const free = snapshot().facts.find((fact) => fact.m === group);
+    assert.equal(free.unpriced, 0);
+    assert.equal(free.estimated, 0);
+    assert.equal(free.cost, 0);
+    fs.appendFileSync(magpiePath, `${JSON.stringify({ ...billed, served: 'claude-sonnet-5-5' })}\n`);
+    assert.equal(snapshot().facts.find((fact) => fact.m === group).unpriced, 1);
+    fs.appendFileSync(magpiePath, `${JSON.stringify({
+      ...routed('codex/codex-auto-review', 'gpt-6.2-sol', 'session-a', 3000, 30),
+      cache_read: 0,
+      cost: 0.015
+    })}\n`);
+    const revFact = snapshot().facts.find((fact) => fact.m === review);
+    assert.equal(revFact.unpriced, 0);
+    assert.ok(Math.abs(revFact.cost - 0.015) < 1e-9);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('relay billing import parses CSV/JSON/JSONL and backfills unpriced calls', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-relay-bill-'));
+  try {
+    const csv = '\uFEFFcreated_at,model_name,prompt_tokens,cached_tokens,completion_tokens,quota,status\n'
+      + '"2026-10-10T10:00:00Z","codex-auto-review",5000,3000,120,25000,200\n'
+      + '"2026-10-10T10:01:00Z","codex-auto-review",4000,0,80,0,499\n';
+    const parsedCsv = parseRelayBillingContent(csv, 'packycode.csv');
+    assert.equal(parsedCsv.records.length, 1);
+    assert.equal(parsedCsv.skipped, 1);
+    assert.ok(Math.abs(parsedCsv.records[0].costUsd - 0.05) < 1e-9);
+    assert.equal(parsedCsv.records[0].inTok, 5000);
+    assert.equal(parsedCsv.records[0].crTok, 3000);
+
+    const apiJson = JSON.stringify({
+      data: [
+        { created_at: Math.floor(Date.parse('2026-10-10T10:05:00Z') / 1000), model_name: 'codex/codex-auto-review', prompt_tokens: 1500, completion_tokens: 45, cost_cny: 0.725 }
+      ]
+    });
+    const sourceJson = path.join(dir, 'coderelay.json');
+    fs.writeFileSync(sourceJson, apiJson, 'utf8');
+
+    const billingDir = path.join(dir, 'billing');
+    const imported = importRelayBillingFile(sourceJson, billingDir, { provider: 'codex', cnyRate: 7.25 });
+    assert.equal(imported.records.length, 1);
+    assert.ok(fs.existsSync(imported.outPath));
+    fs.writeFileSync(path.join(billingDir, 'packycode.csv'), csv, 'utf8');
+
+    const scanPath = path.join(dir, 'scan.json');
+    const rolloutPath = path.join(dir, 'rollout.jsonl');
+    fs.writeFileSync(rolloutPath, JSON.stringify({ type: 'session_meta', payload: { model_provider: 'packycode' } }) + '\n');
+    const t1 = Date.parse('2026-10-10T10:00:05Z');
+    const t2 = Date.parse('2026-10-10T10:05:10Z');
+    const t3 = Date.parse('2026-10-10T10:05:12Z'); // second identical call without a second bill row
+    fs.writeFileSync(scanPath, JSON.stringify({
+      models: ['codex-auto-review'],
+      sessions: ['sess-1'],
+      files: {
+        [rolloutPath]: {
+          p: 'codex',
+          r: [
+            // Scan stores uncached inTok=2000, crTok=3000; CSV prompt_tokens=5000 matches inTok + crTok
+            [t1, 0, 0, 2000, 3000, 0, 120, 0],
+            // JSON row has no cached_tokens column and prompt_tokens=1500 (uncached=1000 + crTok=500)
+            [t2, 0, 0, 1000, 500, 0, 45, 0],
+            // Duplicate call should NOT reuse the same single bill row
+            [t3, 0, 0, 1000, 500, 0, 45, 0]
+          ]
+        }
+      }
+    }));
+
+    const snap = getTokenAnalyticsSnapshot({
+      force: true,
+      nowMs: t3 + 60_000,
+      cachePath: path.join(dir, 'index.json'),
+      stateDbPath: path.join(dir, 'no-state.sqlite'),
+      modelRatesPath: path.join(dir, 'no-rates.json'),
+      usageScanCachePath: scanPath,
+      magpieUsagePath: '',
+      billingDir,
+      antigravityDirs: []
+    });
+    const fact = snap.facts.find((f) => f.m === 'codex-auto-review');
+    assert.equal(fact.calls, 3);
+    assert.equal(fact.unpriced, 1);
+    assert.ok(Math.abs(fact.cost - 0.15) < 1e-9);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('analytics applies the Codex review waiver only to matching paid ChatGPT usage', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-review-rates-'));
+  try {
+    const review = 'codex-auto-review';
+    const ts = Date.parse('2026-10-07T00:00:00Z');
+    const scanPath = path.join(dir, 'usage.json');
+    const makeEntry = (name, options = {}) => {
+      const file = path.join(dir, `${name}.jsonl`);
+      const eventTs = options.ts ?? ts;
+      const rows = [
+        { type: 'session_meta', payload: { model_provider: options.provider ?? 'openai', creator_account_id: options.account ?? 'account' } },
+        { type: 'turn_context', payload: { model: review } },
+        { type: 'event_msg', timestamp: new Date(eventTs + 48).toISOString(), payload: {
+          type: 'token_count',
+          info: { last_token_usage: { input_tokens: 150, cached_input_tokens: 50, output_tokens: 20, reasoning_output_tokens: 5 } },
+          rate_limits: { limit_id: 'codex', plan_type: options.plan ?? 'pro', primary: { used_percent: 10 } }
+        } }
+      ];
+      const jsonl = Buffer.from(rows.map((r) => JSON.stringify(r)).join('\n'));
+      if (options.compressed) {
+        // A single-segment Zstandard frame containing one raw block.
+        const frame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x60, 0, 0, 0, 0, 0]);
+        frame.writeUInt16LE(jsonl.length - 256, 5);
+        frame.writeUIntLE((jsonl.length << 3) | 1, 7, 3);
+        fs.writeFileSync(file, Buffer.concat([frame, jsonl]));
+      } else {
+        fs.writeFileSync(file, jsonl);
+      }
+      return [file, { p: 'codex', r: [[eventTs, 0, 0, 100, 50, 0, options.output ?? 20, 5, name, options.cost]] }];
+    };
+    fs.writeFileSync(scanPath, JSON.stringify({
+      models: [review],
+      sessions: ['review-session'],
+      files: Object.fromEntries([
+        makeEntry('subscription', { compressed: true }),
+        makeEntry('older', { ts: Date.parse('2026-10-05T00:00:00Z') }),
+        makeEntry('relay', { provider: 'custom' }),
+        makeEntry('free', { plan: 'free' }),
+        makeEntry('api', { account: '' }),
+        makeEntry('other-call', { output: 21 }),
+        makeEntry('reported', { cost: 0.18 })
+      ])
+    }));
+    const snapshot = getTokenAnalyticsSnapshot({
+      nowMs: ts + 60_000,
+      cachePath: path.join(dir, 'index.json'),
+      stateDbPath: path.join(dir, 'state.sqlite'),
+      modelRatesPath: path.join(dir, 'prices.json'),
+      usageScanCachePath: scanPath,
+      magpieUsagePath: path.join(dir, 'magpie.jsonl'),
+      antigravityDirs: []
+    });
+    const totals = snapshot.facts.reduce((sum, fact) => ({
+      calls: sum.calls + fact.calls,
+      unpriced: sum.unpriced + fact.unpriced,
+      cost: sum.cost + fact.cost
+    }), { calls: 0, unpriced: 0, cost: 0 });
+    assert.deepEqual(totals, { calls: 7, unpriced: 5, cost: 0.18 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity shows the first call TTFT and accumulates only generation time', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-agy-timing-'));
+  const id = '81818181-8181-4181-8181-818181818181';
+  const db = new DatabaseSync(path.join(dir, `${id}.db`));
+  try {
+    db.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+    `);
+    const step = db.prepare('INSERT INTO steps VALUES (?, ?, ?)');
+    step.run(0, 14, encodeFieldBytes(1, encodeFieldVarint(1, 1796270523)));
+    const insert = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    for (const [index, ttft, stream] of [[1, 4, 2], [2, 7, 3]]) {
+      step.run(index, 15, null);
+      insert.run(index, encodeFieldBytes(1, Buffer.concat([
+        encodeFieldBytes(4, encodeFieldVarint(3, 20)),
+        encodeFieldBytes(11, encodeFieldVarint(1, ttft)),
+        encodeFieldBytes(12, encodeFieldVarint(1, stream))
+      ])));
+    }
+    const turn = parseAntigravityConversationMetrics(id, [dir]).currentTurn;
+    assert.equal(turn.startedAtMs, 1796270523000);
+    assert.equal(turn.stepCount, 2);
+    assert.equal(turn.ttftSec, 4);
+    assert.equal(turn.streamSec, 5);
+    assert.equal(turn.streamingTps, 8);
+    assert.equal(turn.totalSec, null);
+    step.run(3, 14, encodeFieldBytes(1, encodeFieldVarint(1, 1796270600)));
+    const nextTurn = parseAntigravityConversationMetrics(id, [dir]).currentTurn;
+    assert.equal(nextTurn.stepCount, 0);
+    assert.equal(nextTurn.ttftSec, null);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('getTokenAnalyticsSnapshot aggregates synthetic SQLite & scan-cache with dedupe and disk cache', () => {

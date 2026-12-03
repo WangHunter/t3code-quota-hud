@@ -159,7 +159,7 @@ export function computeWindowPace(win, nowMs = Date.now()) {
     delta,
     timeRemainingPct,
     timeRemainingPctRound: Math.round(timeRemainingPct),
-    showMarker: timeRemainingPct >= 2 && timeRemainingPct <= 98
+    showMarker: true
   };
 }
 

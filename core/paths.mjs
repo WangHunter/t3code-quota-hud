@@ -36,6 +36,10 @@ export function getPluginUserDir() {
   return path.join(getPluginHomeDir(), 'user');
 }
 
+export function getPluginBillingDir() {
+  return path.join(getPluginUserDir(), 'billing');
+}
+
 export function getPluginConfigPath() {
   const installed = path.join(getPluginUserDir(), 'config.json');
   if (fs.existsSync(installed)) return installed;

@@ -202,7 +202,7 @@ test('computeWindowPace compares remaining quota against uniform window time pro
   assert.equal(overPace.severity, 'high');
   assert.equal(overPace.showMarker, true);
 
-  // Freshly reset window (100% left, 4h59m left) -> even pace, hide edge marker
+  // Freshly reset window should still show the pace marker at the edge.
   const freshPace = computeWindowPace({
     span: '5h',
     remainingPctExact: 100,
@@ -210,5 +210,12 @@ test('computeWindowPace compares remaining quota against uniform window time pro
     resetMs: now + (4 * 60 + 59) * 60_000
   }, now);
   assert.equal(freshPace.status, 'even');
-  assert.equal(freshPace.showMarker, false);
+  assert.equal(freshPace.showMarker, true);
+
+  const weeklyPace = computeWindowPace({
+    span: 'weekly',
+    remainingPct: 94,
+    resetMs: now + (6 * 24 + 22) * 3600_000
+  }, now);
+  assert.equal(weeklyPace.showMarker, true);
 });

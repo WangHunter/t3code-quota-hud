@@ -113,6 +113,9 @@
       refreshFailed: '刷新失败，请到用量页重试',
       streamEstimateHint: '根据本地记录的输出和耗时估算',
       ttftEstimateHint: '根据本地记录的首段响应估算',
+      firstCallTtft: '首调用 TTFT',
+      firstCallTtftHint: '本轮第一次模型调用的首 Token 等待时间',
+      cumulativeGeneration: '累计生成',
       openUsage: '原生用量',
       openAnalytics: 'Token 统计',
       localExtGroup: '本地扩展',
@@ -196,6 +199,9 @@
         cacheSaved: (v) => `省 ${v}`,
         lowCacheTip: '缓存命中偏低，建议复用前缀上下文',
         unpriced: (n) => `${n} 次缺定价`,
+        estimatedPrices: (n) => `${n} 次按参考模型估算`,
+        reviewPriceUnknown: 'Codex 自动审查记录缺少可核实的计费信息',
+        reviewPending: (n) => `${n} 次审查费用待确认`,
         providerSplitTitle: 'Agent 消耗占比',
         providerAllChip: '全部',
         projTopTitle: '项目消耗',
@@ -268,12 +274,12 @@
         blockHistory: '近 14 天历史窗口',
         blockCost: 'API 等效费用',
         blockCostPartial: 'API 等效费用',
-        blockCostUnknown: '未定价',
+        blockCostUnknown: '费用未知',
         blockCostByModel: '按模型折算',
         blockCostOtherModels: (n) => `其他 ${n} 个模型`,
         blockCostFastNote: (n) => `含 ${n} 次快速模式 (Priority) 阶梯计费`,
-        blockCostNote: '按公开 API 标准费率折算；订阅或中转实际扣费以账单为准。',
-        blockCostUnpricedTip: '自定义路由/中转模型未内置官方单价（可在 T3 原生「用量 → 自定义模型价格」中设置单价或映射）',
+        blockCostNote: '依据用量记录中的金额或公开 API 费率计算，实际扣费以账单为准。',
+        blockCostUnpricedTip: '其他模型缺少可匹配的单价或实际模型信息。可在 T3 原生用量页设置自定义单价或别名。',
         blockActive: '进行中',
         blockDone: '已结束',
         blockRemain: (m) => `余 ${m}`,
@@ -378,6 +384,9 @@
       refreshFailed: 'Refresh failed. Retry in Usage.',
       streamEstimateHint: 'Estimated from locally recorded output and timing',
       ttftEstimateHint: 'Estimated from the first locally recorded response',
+      firstCallTtft: 'First call TTFT',
+      firstCallTtftHint: 'Time to first token for the first model call in this turn',
+      cumulativeGeneration: 'Total generation',
       openUsage: 'Native Usage',
       openAnalytics: 'Token Stats',
       localExtGroup: 'Local Extensions',
@@ -461,6 +470,9 @@
         cacheSaved: (v) => `Saved ${v}`,
         lowCacheTip: 'Cache hit rate below 80%; check prefix stability',
         unpriced: (n) => `${n} unpriced`,
+        estimatedPrices: (n) => `${n} estimated using a reference model`,
+        reviewPriceUnknown: 'Codex auto-review records lack verifiable billing information',
+        reviewPending: (n) => `${n} review costs pending`,
         providerSplitTitle: 'Agent Share',
         providerAllChip: 'All',
         projTopTitle: 'Projects',
@@ -533,12 +545,12 @@
         blockHistory: 'Past windows · Last 14 days',
         blockCost: 'API-equivalent cost',
         blockCostPartial: 'API-equivalent cost',
-        blockCostUnknown: 'Unpriced',
+        blockCostUnknown: 'Cost unknown',
         blockCostByModel: 'Cost by model',
         blockCostOtherModels: (n) => `${n} other models`,
         blockCostFastNote: (n) => `Includes ${n} fast (Priority) tiered call(s)`,
-        blockCostNote: 'Estimated from public API rates; actual subscription or relay billing applies.',
-        blockCostUnpricedTip: 'Custom relay/route model has no built-in public price (set overrides or aliases in T3 native Usage settings).',
+        blockCostNote: 'Uses reported usage amounts or public API rates. See your bill for actual charges.',
+        blockCostUnpricedTip: 'Other models lack a matching rate or served model. Set custom prices or aliases in T3’s Usage settings.',
         blockActive: 'Live',
         blockDone: 'Ended',
         blockRemain: (m) => `${m} left`,
@@ -1291,6 +1303,67 @@
         url.pathname.startsWith(`/assets/${prefix}-`) && url.pathname.endsWith('.js'))?.href;
   }
 
+  let nativeQuotaHooksPromise = null;
+  async function findNativeQuotaHooks() {
+    if (nativeQuotaHooksPromise) return nativeQuotaHooksPromise;
+    nativeQuotaHooksPromise = (async () => {
+      const links = [...document.querySelectorAll('link[rel="modulepreload"]')]
+        .map((el) => new URL(el.href))
+        .filter((url) => url.protocol === location.protocol && url.host === location.host &&
+          url.pathname.startsWith('/assets/') && url.pathname.endsWith('.js'));
+      const orderUrls = (preferred) => {
+        const seen = new Set();
+        const out = [];
+        for (const prefix of preferred) {
+          for (const u of links) {
+            if (u.pathname.startsWith(`/assets/${prefix}-`) && !seen.has(u.href)) {
+              seen.add(u.href);
+              out.push(u.href);
+            }
+          }
+        }
+        for (const u of links) {
+          if (!seen.has(u.href)) out.push(u.href);
+        }
+        return out;
+      };
+      const isServer = (value) =>
+        value?.refreshProviders?.label === 'environment-data:server:refresh-providers' &&
+        typeof value.refreshProviders.run === 'function';
+      const isRunner = (value) => {
+        if (typeof value !== 'function' || value.length !== 3) return false;
+        const source = Function.prototype.toString.call(value);
+        return /\.run\([^)]*\)/.test(source) && /label\s*:[^}]{0,60}\.label/.test(source);
+      };
+
+      let server = null;
+      for (const href of orderUrls(['themePalette', 'runtime', '_chat.usage'])) {
+        try {
+          const mod = await import(href);
+          const found = Object.values(mod).find(isServer);
+          if (found) { server = found; break; }
+        } catch {
+          // ignore unloadable chunk
+        }
+      }
+
+      let runCommand = null;
+      for (const href of orderUrls(['button', 'utils', 'runtime'])) {
+        try {
+          const mod = await import(href);
+          const runners = Object.values(mod).filter(isRunner);
+          if (runners.length === 1) { runCommand = runners[0]; break; }
+        } catch {
+          // ignore unloadable chunk
+        }
+      }
+      return { server, runCommand };
+    })();
+    const result = await nativeQuotaHooksPromise;
+    if (!result.server || !result.runCommand) nativeQuotaHooksPromise = null;
+    return result;
+  }
+
   async function refreshProviderQuotas() {
     if (state.quotaRefresh === 'pending') return;
     state.quotaRefresh = 'pending';
@@ -1308,25 +1381,11 @@
       }
       if (environmentIds.size === 0) throw new Error('No connected quota environments');
 
-      // Use the same command and transport as the native Usage → Limits panel.
-      const serverAsset = findNativeAsset('themePalette');
-      const commandsAsset = findNativeAsset('utils');
-      if (!serverAsset || !commandsAsset) throw new Error('Native quota command unavailable');
-      const [serverModule, commandsModule] = await Promise.all([import(serverAsset), import(commandsAsset)]);
-      const server = Object.values(serverModule).find((value) =>
-        value?.refreshProviders?.label === 'environment-data:server:refresh-providers' &&
-        typeof value.refreshProviders.run === 'function'
-      );
-      // Export names are minified. Find the registry-backed command runner by its wrapper.
-      const runners = Object.values(commandsModule).filter((value) => {
-        if (typeof value !== 'function' || value.length !== 3) return false;
-        const source = Function.prototype.toString.call(value);
-        return /\.run\([^)]*\)/.test(source) && /label:[^}]{0,60}\.label/.test(source);
-      });
-      if (!server || runners.length !== 1) throw new Error('Native quota command unavailable');
-      const [runCommand] = runners;
+      // Use the same command, chunk lookup, and limitsOnly payload as the native Usage → Limits panel.
+      const { server, runCommand } = await findNativeQuotaHooks();
+      if (!server || !runCommand) throw new Error('Native quota command unavailable');
       const results = await Promise.allSettled([...environmentIds].map(async (environmentId) =>
-        runCommand(registry, server.refreshProviders, { environmentId, input: {} }, { reportFailure: false })
+        runCommand(registry, server.refreshProviders, { environmentId, input: { limitsOnly: true } }, { reportFailure: false })
       ));
       const accepted = results.filter((result) => result.status === 'fulfilled' && result.value?._tag === 'Success').length;
       state.quotaRefresh = accepted === results.length ? 'requested' : accepted > 0 ? 'partial' : 'failed';
@@ -1825,8 +1884,9 @@
 
   function getMergedTelemetry() {
     const m = state.telemetry?.metrics;
+    const antigravity = m?.source === 'antigravity-sqlite';
     const lr =
-      state.streamTracker.lastResult && state.streamTracker.lastResult.threadId === state.threadId
+      !antigravity && state.streamTracker.lastResult && state.streamTracker.lastResult.threadId === state.threadId
         ? state.streamTracker.lastResult
         : null;
     if (!m && !lr) return null;
@@ -1873,6 +1933,10 @@
       return;
     }
 
+    const antigravity = tm.source === 'antigravity-sqlite';
+    const ttftLabel = antigravity ? tr.firstCallTtft : 'TTFT';
+    const ttftHint = antigravity ? tr.firstCallTtftHint : tm.ttftEstimated ? tr.ttftEstimateHint : '';
+    const streamLabel = antigravity ? tr.cumulativeGeneration : tr.streamDur;
     const ctxLvl = tm.ctxPct >= 85 ? 'crit' : tm.ctxPct >= 65 ? 'warn' : 'ok';
     const ratioHtml =
       tm.thinkPct !== null && tm.respPct !== null
@@ -1903,9 +1967,9 @@
         <div class="t3lui-tm-row">
           <span class="t3lui-tm-k">${esc(tr.latency)}</span>
           <span class="t3lui-tm-v">
-            <span${tm.ttftEstimated ? ` title="${esc(tr.ttftEstimateHint)}"` : ''}>TTFT ${esc(fmtSec(tm.ttftSec))}</span>
+            <span${ttftHint ? ` title="${esc(ttftHint)}"` : ''}>${esc(ttftLabel)} ${esc(fmtSec(tm.ttftSec))}</span>
             <span class="t3lui-tm-sep">|</span>
-            <span${tm.streamDurationEstimated ? ` title="${esc(tr.streamEstimateHint)}"` : ''}>${esc(tr.streamDur)} ${esc(fmtSec(tm.streamSec))}</span>
+            <span${tm.streamDurationEstimated ? ` title="${esc(tr.streamEstimateHint)}"` : ''}>${esc(streamLabel)} ${esc(fmtSec(tm.streamSec))}</span>
             <span class="t3lui-tm-sep">|</span>
             <span>${esc(tr.totalDur)} ${esc(fmtSec(tm.totalSec))}</span>
           </span>
@@ -2103,17 +2167,12 @@
 
   async function refreshNativeUsageCache() {
     const registry = findAtomRegistry();
-    const serverAsset = findNativeAsset('themePalette');
-    if (!registry?.subscribe || !registry.refresh || !serverAsset) return;
+    if (!registry?.subscribe || !registry.refresh) return;
 
     const environmentId = await window.desktopBridge?.getHostEnvironmentId?.();
     if (!environmentId) return; // The daemon scans this machine's files only.
-    const serverModule = await import(serverAsset);
-    const server = Object.values(serverModule).find((value) =>
-      typeof value?.usageSummary === 'function' &&
-      value?.refreshProviders?.label === 'environment-data:server:refresh-providers'
-    );
-    if (!server) return;
+    const { server } = await findNativeQuotaHooks();
+    if (typeof server?.usageSummary !== 'function') return;
 
     const now = new Date();
     const yesterday = new Date(now);
@@ -2943,6 +3002,39 @@
     return A.formatCurrency(usd, state.taUi.currency, state.taUi.usdToCnyRate);
   }
 
+  function fmtAnalyticsCost(totals, ta) {
+    if (totals.unpriced > 0 && totals.unpriced >= totals.calls) return ta.blockCostUnknown;
+    return `${totals.estimated > 0 ? '≈' : ''}${fmtMoney(totals.cost)}${totals.unpriced > 0 ? '+' : ''}`;
+  }
+
+  function unpricedDetails(models, ta) {
+    const rows = models.filter((model) => model.unpriced > 0).sort((a, b) => b.unpriced - a.unpriced);
+    const details = rows.slice(0, 5).map((row) => {
+      const model = row.model || row.key;
+      return model === 'codex-auto-review'
+        ? `${ta.reviewPending(row.unpriced)} · ${ta.reviewPriceUnknown}`
+        : `${model} · ${ta.unpriced(row.unpriced)}`;
+    });
+    if (rows.length > 5) details.push(ta.blockCostOtherModels(rows.length - 5));
+    if (!rows.length || rows.some((row) => (row.model || row.key) !== 'codex-auto-review')) {
+      details.push(ta.blockCostUnpricedTip);
+    }
+    return details;
+  }
+
+  function renderUnpricedBadges(count, models, ta) {
+    if (count <= 0) return '';
+    const reviews = models.reduce((sum, row) =>
+      sum + ((row.model || row.key) === 'codex-auto-review' ? Number(row.unpriced || 0) : 0), 0);
+    const other = count - reviews;
+    return [
+      other > 0 ? ta.unpriced(other) : '',
+      reviews > 0 ? ta.reviewPending(reviews) : ''
+    ].filter(Boolean).map((label) =>
+      `<span class="t3lui-ta-kpi-badge" data-level="warn" title="${esc(unpricedDetails(models, ta).join('\n'))}">${esc(label)}</span>`
+    ).join('');
+  }
+
   function renderForecastCardHtml(vm, ta) {
     const forecasts = vm?.forecasts || [];
     if (forecasts.length === 0) {
@@ -3181,7 +3273,7 @@
           </td>
           <td class="t3lui-ta-num">${s.calls}</td>
           <td class="t3lui-ta-num">
-            <div>${esc(fmtMoney(s.cost))} · ${esc(A.formatCompactToken(A.getTotalTokens(s)))}</div>
+            <div>${esc(fmtAnalyticsCost(s, ta))} · ${esc(A.formatCompactToken(A.getTotalTokens(s)))}</div>
             <div style="font-size:10.5px;color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(s.inTok))} / ${esc(A.formatCompactToken(s.crTok))} / ${esc(A.formatCompactToken(s.outTok))}</div>
           </td>
           <td class="t3lui-ta-num" style="color:${lowCache ? 'var(--t3lui-warn)' : 'var(--t3lui-ok)'}">${cr !== null ? `${cr.toFixed(1)}%` : '--'}</td>
@@ -3373,7 +3465,7 @@
       const cacheRate = A.calcCacheRate(block);
       const tokens = A.getTotalTokens(block);
       const missingPrices = Number(block.unpriced || 0);
-      const noPrice = missingPrices >= block.calls;
+      const noPrice = missingPrices > 0 && missingPrices >= block.calls;
       const models = (block.topModels || []).map((model) => (
         `<button type="button" class="t3lui-ta-tag" data-blk-model="${esc(model)}">${esc(model)}</button>`
       )).join('');
@@ -3385,12 +3477,13 @@
         <div class="t3lui-ta-block-time">${esc(span)}</div>
         ${live ? `<div class="t3lui-ta-row-bar t3lui-ta-block-progress" aria-hidden="true"><div style="width:${elapsed}%"></div></div>` : ''}
         <div class="t3lui-ta-block-line">
-          <span class="t3lui-ta-block-cost" data-blk-id="${esc(block.id)}"><span>${esc(noPrice ? ta.blockCostUnknown : ta.blockCost)}</span>${noPrice ? '' : `<strong>${esc(fmtMoney(block.cost))}${missingPrices ? '+' : ''}</strong>`}</span>
-          ${missingPrices ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(missingPrices))}</span>` : ''}
+          <span class="t3lui-ta-block-cost" data-blk-id="${esc(block.id)}"><span>${esc(noPrice ? ta.blockCostUnknown : ta.blockCost)}</span>${noPrice ? '' : `<strong>${esc(fmtAnalyticsCost(block, ta))}</strong>`}</span>
+          ${renderUnpricedBadges(missingPrices, block.modelCosts || [], ta)}
         </div>
         <div class="t3lui-ta-block-stats">
           <span>${esc(A.formatCompactToken(tokens))} tok</span>
           <span>${block.calls.toLocaleString()} ${esc(ta.callsUnit)}</span>
+          ${block.estimated > 0 ? `<span>${esc(ta.estimatedPrices(block.estimated))}</span>` : ''}
           ${cacheRate !== null ? `<span>${esc(ta.colCache)} ${cacheRate.toFixed(0)}%</span>` : ''}
         </div>
         ${models ? `<div class="t3lui-ta-sess-meta">${models}</div>` : ''}
@@ -3434,12 +3527,13 @@
           const blk = blockMap.get(el.getAttribute('data-blk-id'));
           if (!blk) return;
           const miss = Number(blk.unpriced || 0);
-          const allUnpriced = miss >= blk.calls;
+          const allUnpriced = miss > 0 && miss >= blk.calls;
+          const missingDetails = miss > 0 ? unpricedDetails(blk.modelCosts || [], ta).map(esc).join('<br>') : '';
           if (allUnpriced) {
             showTaTooltip(
               el,
               `<div style="font-weight:600;margin-bottom:4px">${esc(blk.provider)} · ${esc(ta.blockCostUnknown)}</div>
-               <div style="color:var(--t3lui-fg-muted);font-size:11px;line-height:1.45;max-width:270px">${esc(ta.blockCostUnpricedTip)}</div>`
+               <div style="color:var(--t3lui-fg-muted);font-size:11px;line-height:1.45;max-width:270px">${missingDetails}</div>`
             );
             return;
           }
@@ -3460,11 +3554,12 @@
                 model: ta.blockCostOtherModels(rest.length),
                 calls: rest.reduce((sum, item) => sum + item.calls, 0),
                 cost: rest.reduce((sum, item) => sum + item.cost, 0),
-                unpriced: rest.reduce((sum, item) => sum + item.unpriced, 0)
+                unpriced: rest.reduce((sum, item) => sum + item.unpriced, 0),
+                estimated: rest.reduce((sum, item) => sum + Number(item.estimated || 0), 0)
               });
             }
             for (const item of rows) {
-              const amount = item.unpriced >= item.calls ? ta.blockCostUnknown : fmtMoney(item.cost) + (item.unpriced ? '+' : '');
+              const amount = fmtAnalyticsCost(item, ta);
               lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${esc(item.model)}</span><strong style="white-space:nowrap">${esc(amount)}</strong></div>`);
             }
           }
@@ -3472,12 +3567,12 @@
             lines.push(`<div style="color:var(--t3lui-ta-c4);font-size:10.5px;margin-top:4px">${esc(ta.blockCostFastNote(blk.fastCalls))}</div>`);
           }
           if (miss > 0) {
-            lines.push(`<div style="color:var(--t3lui-warn);font-size:10.5px;margin-top:4px">${esc(ta.unpriced(miss))} · ${esc(ta.blockCostUnpricedTip)}</div>`);
+            lines.push(`<div style="color:var(--t3lui-warn);font-size:10.5px;margin-top:4px;max-width:270px">${missingDetails}</div>`);
           }
           lines.push(`<div style="color:var(--t3lui-fg-muted);font-size:10.5px;margin-top:5px;border-top:1px solid var(--t3lui-border);padding-top:4px;max-width:260px;line-height:1.35">${esc(ta.blockCostNote)}</div>`);
           showTaTooltip(
             el,
-            `<div style="font-weight:600;margin-bottom:5px">${esc(ta.blockCost)} · ${esc(fmtMoney(blk.cost))}${miss ? '+' : ''}</div>
+            `<div style="font-weight:600;margin-bottom:5px">${esc(ta.blockCost)} · ${esc(fmtAnalyticsCost(blk, ta))}</div>
              <div style="font-size:11px;display:flex;flex-direction:column;gap:2px;font-family:var(--t3lui-font-mono)">${lines.join('')}</div>`
           );
         };
@@ -3541,6 +3636,7 @@
     // 2. 6 Core KPI Cards (Magpie-inspired high-density summary)
     const tt = vm.totals;
     const dl = vm.deltas;
+    const hasPricedCalls = tt.calls > tt.unpriced;
     const cacheLvl = vm.cacheRatePct !== null && vm.cacheRatePct < 80 ? 'warn' : 'ok';
     const blendedPer1M = vm.totalTokens > 0 ? (tt.cost / vm.totalTokens) * 1_000_000 : 0;
     const avgDurStr = A.formatDurationShort(vm.totalActiveDurationMs || 0, isZh());
@@ -3578,14 +3674,15 @@
         <div class="t3lui-ta-kpi-head">
           <span>${esc(ta.kpiCost)}</span>
           <span class="t3lui-ta-kpi-badges">
-            ${dl ? renderDeltaBadge(dl.costPct, '%') : ''}
-            ${tt.unpriced > 0 ? `<span class="t3lui-ta-kpi-badge" data-level="warn">${esc(ta.unpriced(tt.unpriced))}</span>` : ''}
+            ${dl && hasPricedCalls ? renderDeltaBadge(dl.costPct, '%') : ''}
+            ${renderUnpricedBadges(tt.unpriced, vm.models, ta)}
           </span>
         </div>
-        <div class="t3lui-ta-kpi-val">${esc(fmtMoney(tt.cost))}${tt.unpriced > 0 ? '+' : ''}</div>
+        <div class="t3lui-ta-kpi-val" title="${esc(ta.blockCostNote)}">${esc(fmtAnalyticsCost(tt, ta))}</div>
         <div class="t3lui-ta-kpi-sub">
-          <span>${esc(ta.avgDaily)} ${esc(fmtMoney(vm.avgDailyCostUsd))}</span>
+          ${hasPricedCalls ? `<span>${esc(ta.avgDaily)} ${esc(fmtMoney(vm.avgDailyCostUsd))}</span>` : ''}
           ${vm.projectedMonthlyCostUsd > 0 ? `<span>·</span><span>${esc(ta.monthlyEst(fmtMoney(vm.projectedMonthlyCostUsd)))}</span>` : ''}
+          ${tt.estimated > 0 ? `<span>·</span><span>${esc(ta.estimatedPrices(tt.estimated))}</span>` : ''}
         </div>
       </div>
 
@@ -3980,7 +4077,7 @@
         topList.length === 0
           ? `<div class="t3lui-ta-sub">${esc(ta.noData)}</div>`
           : renderCompactSessionsList(topList, (s) => {
-              if (topMode === 'cost') return fmtMoney(s.cost);
+              if (topMode === 'cost') return fmtAnalyticsCost(s, ta);
               if (topMode === 'active') return A.formatDurationShort(s.activeDurationMs || 0, isZh());
               return A.formatCompactToken(A.getTotalTokens(s));
             });
@@ -4241,7 +4338,7 @@
                 <div class="t3lui-ta-row-top">
                   <span class="t3lui-ta-row-name">${esc(it.key)}</span>
                   <span class="t3lui-ta-row-vals">
-                    <span>${esc(fmtMoney(it.cost))}</span>
+                    <span>${esc(fmtAnalyticsCost(it, ta))}</span>
                     <span style="color:var(--t3lui-fg-muted)">${esc(A.formatCompactToken(A.getTotalTokens(it)))}</span>
                     <span style="color:var(--t3lui-fg-muted)">${share}%</span>
                   </span>
@@ -4288,7 +4385,7 @@
                 <div class="t3lui-ta-row-top">
                   <span class="t3lui-ta-row-name"><span class="t3lui-ta-swatch" style="background:${scenColors[sc.key] || 'var(--t3lui-ta-c6)'}"></span>${esc(meta.label)}</span>
                   <span class="t3lui-ta-row-vals">
-                    <span>${esc(fmtMoney(sc.cost))}</span>
+                    <span>${esc(fmtAnalyticsCost(sc, ta))}</span>
                     <span style="color:var(--t3lui-fg-muted)">${sharePct.toFixed(1)}%</span>
                   </span>
                 </div>

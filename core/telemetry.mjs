@@ -6,7 +6,7 @@ import {
   getCodexSessionDirs,
   getT3StateDbPath
 } from './paths.mjs';
-import { parseGenMetadataRow } from './proto.mjs';
+import { parseGenMetadataRow, parseProtoMap } from './proto.mjs';
 
 let DatabaseSync = null;
 try {
@@ -260,6 +260,8 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
         isRunning: latestRun?.status === 'running' || sessionRow?.status === 'running',
         runCount,
         lastRunOrdinal: Number(latestRun?.ordinal || ptPayload?.lastRunOrdinal || 0),
+        lastRunStartedAtMs: Date.parse(latestRun?.startedAt) || null,
+        lastRunCompletedAtMs: Date.parse(latestRun?.completedAt) || null,
         lastTurnDurationSec,
         codexResponseTiming,
         contextUsage:
@@ -307,7 +309,8 @@ export function parseAntigravityConversationMetrics(nativeThreadId, customDirs =
       // Antigravity trajectory step types:
       // step_type = 14 -> USER_INPUT, step_type = 15 -> PLANNER_RESPONSE (1:1 with gen_metadata calls)
       let userTurnsCount = 0;
-      let rawTurnSteps = 0;
+      let rawTurnSteps = null;
+      let turnStartedAtMs = null;
       try {
         const userStat = db
           .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS lastIdx FROM steps WHERE step_type = 14')
@@ -317,7 +320,18 @@ export function parseAntigravityConversationMetrics(nativeThreadId, customDirs =
         const turnStat = db
           .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?')
           .get(lastUserIdx);
-        rawTurnSteps = Number(turnStat?.cnt || 0);
+        if (lastUserIdx >= 0) {
+          rawTurnSteps = Number(turnStat?.cnt || 0);
+          const userStep = db.prepare('SELECT metadata FROM steps WHERE idx = ?').get(lastUserIdx);
+          const createdAt = parseProtoMap(userStep?.metadata).get(1);
+          if (createdAt instanceof Uint8Array) {
+            const timestamp = parseProtoMap(createdAt);
+            const seconds = Number(timestamp.get(1));
+            if (seconds > 0) {
+              turnStartedAtMs = seconds * 1000 + Math.floor(Number(timestamp.get(2) || 0) / 1e6);
+            }
+          }
+        }
       } catch {
         // ignore if steps table absent
       }
@@ -350,22 +364,18 @@ export function parseAntigravityConversationMetrics(nativeThreadId, customDirs =
       const prevCall = calls.length >= 2 ? calls[calls.length - 2] : null;
 
       const turnCount = Math.max(1, userTurnsCount || 1);
-      const effectiveTurnCallCount =
-        rawTurnSteps > 0 ? Math.min(calls.length, rawTurnSteps) : 1;
-      const turnCalls = calls.slice(calls.length - effectiveTurnCallCount);
+      const turnCalls = calls.slice(calls.length - Math.min(calls.length, rawTurnSteps ?? 1));
 
       const turnOutTok = turnCalls.reduce((acc, c) => acc + c.outTok, 0);
       const turnThinkTok = turnCalls.reduce((acc, c) => acc + c.thinkTok, 0);
       const turnRespTok = turnCalls.reduce((acc, c) => acc + c.respTok, 0);
       const turnInTok = turnCalls.reduce((acc, c) => acc + c.inTok, 0);
       const turnCacheRead = turnCalls.reduce((acc, c) => acc + c.cacheRead, 0);
-      const turnTtftSec = turnCalls.reduce((acc, c) => acc + c.ttftSec, 0);
+      const firstCallTtftSec = rawTurnSteps > 0 && turnCalls[0]?.ttftSec > 0 ? turnCalls[0].ttftSec : null;
       const turnStreamSec = turnCalls.reduce((acc, c) => acc + c.streamSec, 0);
-      const turnTotalSec = turnTtftSec + turnStreamSec;
 
-      // Aggregate across all steps in the current turn (smooth, matches reference Image 3)
+      // Generation speed uses the total output and generation time of the model calls.
       const streamingTps = turnStreamSec > 0.05 && turnOutTok > 0 ? turnOutTok / turnStreamSec : null;
-      const e2eTps = turnTotalSec > 0.05 && turnOutTok > 0 ? turnOutTok / turnTotalSec : null;
 
       const ctxUsed = lastCall.ctx > 0 ? lastCall.ctx : lastCall.estCtx;
       const ctxMax = maxCtxWindow || lastCall.maxCtx || inferContextWindowForModel(latestModelSlug);
@@ -404,13 +414,14 @@ export function parseAntigravityConversationMetrics(nativeThreadId, customDirs =
         currentTurn: {
           turnIndex: turnCount,
           stepCount: turnCalls.length,
-          elapsedSec: turnTotalSec > 0 ? turnTotalSec : null,
+          startedAtMs: turnStartedAtMs,
+          elapsedSec: null,
           streamingTps,
-          e2eTps,
-          ttftSec: turnTtftSec > 0 ? turnTtftSec : null,
+          e2eTps: null,
+          ttftSec: firstCallTtftSec,
           streamSec: turnStreamSec > 0 ? turnStreamSec : null,
-          totalSec: turnTotalSec > 0 ? turnTotalSec : null,
-          netDeltaTok: turnNetDeltaTok,
+          totalSec: null,
+          netDeltaTok: turnCalls.length > 0 ? turnNetDeltaTok : null,
           cacheRatePct: turnCacheRatePct,
           thinkTok: turnThinkTok,
           respTok: turnRespTok > 0 ? turnRespTok : Math.max(0, turnOutTok - turnThinkTok),
@@ -821,6 +832,19 @@ export function getThreadTelemetry(threadId, opts = {}) {
 
   if (parsed) {
     parsed = { ...parsed, currentTurn: { ...parsed.currentTurn }, session: { ...parsed.session } };
+  }
+
+  if (parsed?.source === 'antigravity-sqlite') {
+    const turn = parsed.currentTurn;
+    const { lastRunStartedAtMs, lastRunCompletedAtMs, lastTurnDurationSec } = ctx;
+    // A new T3 run can be queued before Antigravity records its user step.
+    if (turn.startedAtMs !== null && lastRunStartedAtMs !== null && lastTurnDurationSec > 0 &&
+      turn.startedAtMs >= lastRunStartedAtMs - 2000 &&
+      turn.startedAtMs <= (lastRunCompletedAtMs ?? Date.now())) {
+      turn.elapsedSec = lastTurnDurationSec;
+      turn.totalSec = lastTurnDurationSec;
+      turn.e2eTps = turn.outTok > 0 ? turn.outTok / lastTurnDurationSec : null;
+    }
   }
 
   if (parsed?.source === 'codex-jsonl' && ctx.codexResponseTiming) {

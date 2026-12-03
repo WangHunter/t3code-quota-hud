@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { getTokenAnalyticsSnapshot } from './core/analytics.mjs';
 import { CdpPageClient, discoverT3CodeTargets } from './core/cdp.mjs';
 import { loadConfig } from './core/config.mjs';
 import {
@@ -15,12 +16,14 @@ import {
   getAntigravityConversationDirs,
   getClaudeProjectDirs,
   getCodexSessionDirs,
+  getPluginBillingDir,
   getPluginHomeDir,
   getPluginPidPath,
   getPluginRuntimeStatePath,
   getPluginUserDir,
   getT3StateDbPath
 } from './core/paths.mjs';
+import { importRelayBillingFile } from './core/relay-billing.mjs';
 import { hasSqliteSupport } from './core/telemetry.mjs';
 
 const args = process.argv.slice(2);
@@ -866,6 +869,116 @@ async function cmdRelaunch() {
   ]);
 }
 
+function getArgValue(flag) {
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && args[i + 1] && !args[i + 1].startsWith('-')) return args[i + 1];
+    if (args[i].startsWith(prefix)) return args[i].slice(prefix.length);
+  }
+  return '';
+}
+
+function getPositionalArgs() {
+  const flagsWithValue = new Set(['--provider', '--quota-per-usd', '--cny-rate']);
+  const pos = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (flagsWithValue.has(args[i])) {
+      i += 1;
+      continue;
+    }
+    if (!args[i].startsWith('-')) pos.push(args[i]);
+  }
+  return pos;
+}
+
+async function cmdImportBilling() {
+  const [, fileArg] = getPositionalArgs();
+  if (!fileArg) {
+    out(
+      { ok: false, error: 'Missing billing file path' },
+      [
+        'Usage: node install.mjs import-billing <file.csv|file.json|file.jsonl> [--provider codex] [--quota-per-usd 500000] [--cny-rate 7.25] [--dry-run] [--json]',
+        `Billing Dir: ${getPluginBillingDir()}`
+      ]
+    );
+    process.exit(1);
+  }
+  const sourcePath = path.resolve(fileArg);
+  if (!fs.existsSync(sourcePath)) {
+    out({ ok: false, error: `File not found: ${sourcePath}` }, [`File not found: ${sourcePath}`]);
+    process.exit(1);
+  }
+
+  const dryRun = args.includes('--dry-run');
+  const provider = getArgValue('--provider') || '';
+  const quotaPerUsd = Number(getArgValue('--quota-per-usd') || 500_000);
+  const cnyRate = Number(getArgValue('--cny-rate') || 7.25);
+  const billingDir = getPluginBillingDir();
+
+  const beforeSnap = getTokenAnalyticsSnapshot({ force: true });
+  const beforeUnpriced = beforeSnap.facts.reduce((n, f) => n + f.unpriced, 0);
+
+  let imported;
+  let afterUnpriced = beforeUnpriced;
+  let matchedCalls = 0;
+
+  if (dryRun) {
+    const tmpBillingDir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-bill-dry-'));
+    try {
+      for (const existing of fs.existsSync(billingDir) ? fs.readdirSync(billingDir) : []) {
+        const src = path.join(billingDir, existing);
+        if (fs.statSync(src).isFile()) fs.copyFileSync(src, path.join(tmpBillingDir, existing));
+      }
+      imported = importRelayBillingFile(sourcePath, tmpBillingDir, {
+        dryRun: false,
+        provider,
+        quotaPerUsd,
+        cnyRate
+      });
+      if (imported.records.length > 0) {
+        const drySnap = getTokenAnalyticsSnapshot({ force: true, billingDir: tmpBillingDir });
+        afterUnpriced = drySnap.facts.reduce((n, f) => n + f.unpriced, 0);
+        matchedCalls = Math.max(0, beforeUnpriced - afterUnpriced);
+      }
+    } finally {
+      fs.rmSync(tmpBillingDir, { recursive: true, force: true });
+    }
+  } else {
+    imported = importRelayBillingFile(sourcePath, billingDir, {
+      dryRun: false,
+      provider,
+      quotaPerUsd,
+      cnyRate
+    });
+    if (imported.records.length > 0) {
+      const afterSnap = getTokenAnalyticsSnapshot({ force: true });
+      afterUnpriced = afterSnap.facts.reduce((n, f) => n + f.unpriced, 0);
+      matchedCalls = Math.max(0, beforeUnpriced - afterUnpriced);
+    }
+  }
+
+  const result = {
+    ok: true,
+    dryRun,
+    sourcePath,
+    billingDir,
+    outPath: dryRun ? null : imported.outPath,
+    totalRows: imported.totalRows,
+    parsedRecords: imported.records.length,
+    skippedRows: imported.skipped,
+    beforeUnpriced,
+    afterUnpriced,
+    matchedCalls
+  };
+  out(result, [
+    `=== Relay Billing Import${dryRun ? ' (Dry Run)' : ''} ===`,
+    `Source        : ${sourcePath}`,
+    ...(dryRun ? [] : [`Saved To      : ${imported.outPath}`]),
+    `Parsed Rows   : ${imported.records.length} / ${imported.totalRows} (skipped ${imported.skipped})`,
+    `Matched Calls : ${matchedCalls} (unpriced ${beforeUnpriced} -> ${afterUnpriced})`
+  ]);
+}
+
 async function cmdUninstall() {
   // 1. Live teardown on any connected T3 Code windows
   let tornDown = 0;
@@ -972,13 +1085,16 @@ if (isMain) {
         out({ ok: true, stoppedPid: pid }, [pid ? `Stopped daemon pid=${pid}` : 'Daemon was not running']);
         break;
       }
+      case 'import-billing':
+        await cmdImportBilling();
+        break;
       case 'uninstall':
         await cmdUninstall();
         break;
       default:
         out(
           { ok: false, error: `Unknown command: ${command}` },
-          ['Usage: node install.mjs <doctor|install|status|verify|relaunch|start-daemon|stop-daemon|uninstall> [--json]']
+          ['Usage: node install.mjs <doctor|install|status|verify|relaunch|start-daemon|stop-daemon|import-billing|uninstall> [--json]']
         );
         process.exit(1);
     }
