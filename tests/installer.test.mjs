@@ -76,6 +76,8 @@ test('buildInjectionBundle emits syntactically valid browser JS', () => {
   assert.ok(bundle.script.includes('__T3LUI_QUOTA_LOGIC__'));
   assert.ok(bundle.script.includes('computeWindowPace'));
   assert.ok(bundle.script.includes('t3lui-qb-pace-tick'));
+  assert.ok(bundle.script.includes('quotaFullIdle'));
+  assert.ok(bundle.script.includes('paceIdleFull'));
   assert.ok(bundle.script.includes('__T3LUI_ANALYTICS_LOGIC__'));
   assert.ok(bundle.script.includes('paginateItems'));
   assert.ok(bundle.script.includes('computeDayVitality'));

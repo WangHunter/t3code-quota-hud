@@ -124,6 +124,9 @@
       paceOver: (rem, timeRem) => `消耗偏快：剩余 ${rem}%，低于窗口剩余时间 ${timeRem}%（竖线为匀速基准位）`,
       paceEven: (rem, timeRem) => `进度均衡：剩余 ${rem}%，与窗口剩余时间 ${timeRem}% 基本一致`,
       paceUnder: (rem, timeRem) => `消耗偏慢：剩余 ${rem}%，高于窗口剩余时间 ${timeRem}%（余量充足）`,
+      paceIdleFull: (rem) => `满额待机：剩余 ${rem}%（首次使用后开始重置计时）`,
+      quotaFullIdle: '满额 · 首次使用后开始计时',
+      quotaResetUnknown: '暂未返回重置时间',
       telemetryLabel: '对话统计',
       currentTurn: '当前轮次',
       turnMeta: (t, s, sec) => `第${t}轮 · 共${s}步${sec !== null ? ` · 耗时${sec}` : ''}`,
@@ -395,6 +398,9 @@
       paceOver: (rem, timeRem) => `Over pace: ${rem}% left vs ${timeRem}% of window left (line marks uniform pace)`,
       paceEven: (rem, timeRem) => `On pace: ${rem}% left matches ${timeRem}% of window left`,
       paceUnder: (rem, timeRem) => `Under pace: ${rem}% left vs ${timeRem}% of window left (headroom available)`,
+      paceIdleFull: (rem) => `Full & ready: ${rem}% left (reset timer starts on first use)`,
+      quotaFullIdle: 'Full · timer starts on first use',
+      quotaResetUnknown: 'Reset time unavailable',
       telemetryLabel: 'Thread statistics',
       currentTurn: 'Current Turn',
       turnMeta: (t, s, sec) => `Turn ${t} · ${s} step${s > 1 ? 's' : ''}${sec !== null ? ` · ${sec}` : ''}`,
@@ -1092,6 +1098,7 @@
   function formatPaceTooltip(pace, pctVal, tr) {
     if (!pace) return '';
     const remStr = Number.isFinite(Number(pctVal)) ? String(Math.round(Number(pctVal))) : '0';
+    if (pace.idleFull) return tr.paceIdleFull(remStr);
     const timeStr = String(pace.timeRemainingPctRound ?? Math.round(pace.timeRemainingPct || 0));
     if (pace.status === 'over') return tr.paceOver(remStr, timeStr);
     if (pace.status === 'under') return tr.paceUnder(remStr, timeStr);
@@ -1439,7 +1446,9 @@
         const label = window.span === 'weekly' ? tr.weekly : window.span === '5h' ? tr.fiveHour : window.label;
         const reset = window.resetMs
           ? `${Q.formatResetCountdown(window.resetMs, now, isZh())}${tr.resetSuffix} (${formatTime(window.resetMs, window.span !== '5h')})`
-          : '';
+          : window.remainingPctExact >= 99.5
+            ? tr.quotaFullIdle
+            : tr.quotaResetUnknown;
         return `<div class="t3lui-model-window">
           <div class="t3lui-model-window-head">
             <span class="t3lui-qb-label">${esc(label)}</span>
@@ -1499,7 +1508,9 @@
                         const pace = Q.computeWindowPace ? Q.computeWindowPace(w) : null;
                         const resetStr = w.resetMs
                           ? `${Q.formatResetCountdown(w.resetMs, Date.now(), isZh())}${tr.resetSuffix}`
-                          : '';
+                          : w.remainingPct >= 99.5
+                            ? tr.quotaFullIdle
+                            : '';
                         const winLabel =
                           w.span === 'weekly' && w.pool === 'default'
                             ? tr.weekly
@@ -1818,7 +1829,11 @@
     if (show5h && rowB?.resetMs) {
       resetParts.push(`${fiveHour ? tr.reset5hPrefix : ''}${Q.formatCompactCountdown(rowB.resetMs, nowMs)}`);
     }
-    const resetLine = resetParts.length ? `${resetParts.join(' | ')}${tr.resetSuffix}` : '';
+    const resetLine = resetParts.length
+      ? `${resetParts.join(' | ')}${tr.resetSuffix}`
+      : (pctA !== null && pctA >= 99.5) || (pctB !== null && pctB >= 99.5)
+        ? tr.quotaFullIdle
+        : '';
 
     btn.innerHTML = `
       <div class="t3lui-qb-header">
@@ -3496,10 +3511,10 @@
         <span class="t3lui-ta-kpi-badge" data-level="muted">${esc(ta.blockQuota)}</span>
       </div>
       ${windows.map((window) => {
+        const pct = Number(window.remainingPctExact ?? window.remainingPct);
         const reset = window.resetMs > nowMs
           ? ta.blockQuotaReset(`${date.format(window.resetMs)} ${time.format(window.resetMs)}`)
-          : window.resetMs ? ta.blockQuotaResetPending : ta.blockQuotaResetUnknown;
-        const pct = Number(window.remainingPctExact ?? window.remainingPct);
+          : window.resetMs ? ta.blockQuotaResetPending : pct >= 99.5 ? tr.quotaFullIdle : ta.blockQuotaResetUnknown;
         const remaining = tr.quotaRemaining(pct.toFixed(1));
         const label = windows.length > 1 ? poolNames[window.pool] || window.label : '';
         return `<div class="t3lui-ta-block-line">

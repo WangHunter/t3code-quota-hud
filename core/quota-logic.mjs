@@ -133,8 +133,23 @@ export function computeWindowPace(win, nowMs = Date.now()) {
   if (remExact === null) return null;
 
   const resetMs = Number.isFinite(win.resetMs) ? win.resetMs : parseResetMs(win.resetsAt);
+  if (!Number.isFinite(resetMs)) {
+    if (remExact >= 99.5) {
+      return {
+        status: 'even',
+        severity: 'normal',
+        delta: 0,
+        timeRemainingPct: 100,
+        timeRemainingPctRound: 100,
+        showMarker: true,
+        idleFull: true
+      };
+    }
+    return null;
+  }
+
   const durationMs = getWindowDurationMs(win);
-  if (!Number.isFinite(resetMs) || !Number.isFinite(durationMs) || durationMs <= 0 || resetMs <= nowMs) {
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || resetMs <= nowMs) {
     return null;
   }
 

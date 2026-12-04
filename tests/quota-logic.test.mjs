@@ -218,4 +218,25 @@ test('computeWindowPace compares remaining quota against uniform window time pro
     resetMs: now + (6 * 24 + 22) * 3600_000
   }, now);
   assert.equal(weeklyPace.showMarker, true);
+
+  // Full idle window without a reported resetMs (e.g. Antigravity Claude/GPT at 100%)
+  // still gets an even/ready pace icon and edge marker.
+  const idleFullPace = computeWindowPace({
+    span: 'weekly',
+    remainingPctExact: 100,
+    remainingPct: 100,
+    resetMs: null
+  }, now);
+  assert.equal(idleFullPace.status, 'even');
+  assert.equal(idleFullPace.timeRemainingPctRound, 100);
+  assert.equal(idleFullPace.showMarker, true);
+  assert.equal(idleFullPace.idleFull, true);
+
+  // Partial window without resetMs still returns null (cannot infer window progress)
+  assert.equal(computeWindowPace({
+    span: '5h',
+    remainingPctExact: 80,
+    remainingPct: 80,
+    resetMs: null
+  }, now), null);
 });
