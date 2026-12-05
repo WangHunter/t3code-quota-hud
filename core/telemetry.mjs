@@ -178,7 +178,13 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
           latestRun = safeJsonParse(lastRunRow.payload_json, null);
           if (latestRun?.startedAt) {
             const startMs = Date.parse(latestRun.startedAt);
-            const endMs = latestRun.completedAt ? Date.parse(latestRun.completedAt) : Date.now();
+            // 仅运行中的 run 才用当前时间；已结束但缺少 completedAt 时用 updatedAt，避免时长无限增长
+            const stillRunning = latestRun.status === 'running';
+            const endMs = latestRun.completedAt
+              ? Date.parse(latestRun.completedAt)
+              : stillRunning
+                ? Date.now()
+                : Date.parse(latestRun.updatedAt);
             if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
               lastTurnDurationSec = (endMs - startMs) / 1000;
             }
