@@ -1488,10 +1488,18 @@
     const profile = config.quota?.antigravityProfile;
     const previousScrollTop = popEl.querySelector('.t3lui-pop-accounts')?.scrollTop ?? 0;
 
+    const selectedId = accounts.some((a) => a.id === state.popAccId)
+      ? state.popAccId
+      : (accounts.find((a) => a.id === primaryId) || accounts[0] || {}).id;
+    const visibleAccounts = accounts;
+    const tabsHtml = accounts.length > 1
+      ? `<div class="t3lui-pop-tabs" role="tablist">${accounts.map((a) => `<button type="button" role="tab" class="t3lui-pop-tab ${a.id === selectedId ? 'is-active' : ''}" aria-selected="${a.id === selectedId}" data-t3lui-acc="${esc(a.id)}" title="${esc(a.displayName)}"><span class="t3lui-pop-tab-dot ${a.id === primaryId ? 'is-live' : ''}"></span><span class="t3lui-pop-tab-txt">${esc(a.displayName)}</span></button>`).join('')}</div>`
+      : '';
+
     const accountsHtml =
       accounts.length === 0
         ? `<div style="color:var(--t3lui-fg-muted);padding:8px 0">${esc(tr.noQuota)}</div>`
-        : accounts
+        : visibleAccounts
             .map((acc) => {
               const isActive = acc.id === primaryId;
               const isPinned = !config.quota?.autoFollowProvider && config.quota?.pinnedProviderId === acc.id;
@@ -1530,7 +1538,7 @@
                       })
                       .join('');
 
-              return `<div class="t3lui-pop-acc ${isActive ? 'is-active' : ''}">
+              return `<div class="t3lui-pop-pane ${acc.id === selectedId ? 'is-shown' : ''}" data-t3lui-pane="${esc(acc.id)}"><div class="t3lui-pop-acc ${isActive ? 'is-active' : ''}">
                 <div class="t3lui-pop-acc-head">
                   <span class="t3lui-pop-acc-identity">
                     <span class="t3lui-pop-acc-name">
@@ -1545,7 +1553,7 @@
                   </button>
                 </div>
                 <div class="t3lui-pop-win-list">${winHtml}</div>
-              </div>`;
+              </div></div>`;
             })
             .join('');
 
@@ -1559,6 +1567,7 @@
         <span class="t3lui-pop-title">${esc(tr.quotaTitle)}</span>
         <span class="t3lui-pop-sub">${accounts.length} ${isZh() ? '个订阅源' : 'sources'}</span>
       </div>
+      ${tabsHtml}
       <div class="t3lui-pop-accounts">${accountsHtml}</div>
       <div class="t3lui-pop-controls">
         <div class="t3lui-pop-ctrl-row">
@@ -1592,6 +1601,22 @@
     `;
 
     popEl.querySelector('.t3lui-pop-accounts').scrollTop = previousScrollTop;
+
+    popEl.querySelectorAll('[data-t3lui-acc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-t3lui-acc');
+        if (id === state.popAccId) return;
+        state.popAccId = id;
+        popEl.querySelectorAll('[data-t3lui-acc]').forEach((b) => {
+          const on = b.getAttribute('data-t3lui-acc') === id;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        popEl.querySelectorAll('[data-t3lui-pane]').forEach((p) => {
+          p.classList.toggle('is-shown', p.getAttribute('data-t3lui-pane') === id);
+        });
+      });
+    });
 
     popEl.querySelectorAll('[data-t3lui-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
