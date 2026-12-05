@@ -128,6 +128,9 @@ function readCodexResponseTiming(db, threadId, runId) {
  * Resolve T3 Code thread metadata + native provider session/thread ID + contextUsage
  * from C:\Users\<user>\.t3\userdata\statev2.sqlite (strictly read-only).
  */
+// 运行中状态但超过该时长无任何事件，视为孤儿 run（已结束）
+const STALE_RUN_IDLE_MS = 10 * 60 * 1000;
+
 export function resolveThreadContext(threadId, customStateDbPath = null) {
   if (!threadId || typeof threadId !== 'string') return null;
   const stateDbPath = customStateDbPath || getT3StateDbPath();
@@ -160,6 +163,7 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
       let latestRun = null;
       let runCount = 0;
       let lastTurnDurationSec = null;
+      let staleRunEndMs = null;
       let latestProviderThreadEvt = null;
       try {
         const runCntRow = db
@@ -176,6 +180,19 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
           .get(threadId);
         if (lastRunRow) {
           latestRun = safeJsonParse(lastRunRow.payload_json, null);
+          // 孤儿 run：状态停留在 running，但线程已长时间没有任何活动事件（会话实际已结束/中断）
+          if (latestRun?.status === 'running') {
+            const actRow = db
+              .prepare(
+                "SELECT occurred_at FROM orchestration_events WHERE stream_id = ? AND event_type != 'thread.visit-recorded' ORDER BY sequence DESC LIMIT 1"
+              )
+              .get(threadId);
+            const lastActMs = Date.parse(actRow?.occurred_at);
+            if (Number.isFinite(lastActMs) && Date.now() - lastActMs > STALE_RUN_IDLE_MS) {
+              staleRunEndMs = lastActMs;
+              latestRun = { ...latestRun, status: 'stale', completedAt: new Date(lastActMs).toISOString() };
+            }
+          }
           if (latestRun?.startedAt) {
             const startMs = Date.parse(latestRun.startedAt);
             // 仅运行中的 run 才用当前时间；已结束但缺少 completedAt 时用 updatedAt，避免时长无限增长
@@ -263,7 +280,7 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
           sessionRow?.provider_session_id ||
           null,
         status: latestRun?.status || sessionRow?.status || 'idle',
-        isRunning: latestRun?.status === 'running' || sessionRow?.status === 'running',
+        isRunning: staleRunEndMs === null && (latestRun?.status === 'running' || sessionRow?.status === 'running'),
         runCount,
         lastRunOrdinal: Number(latestRun?.ordinal || ptPayload?.lastRunOrdinal || 0),
         lastRunStartedAtMs: Date.parse(latestRun?.startedAt) || null,
