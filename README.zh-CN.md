@@ -36,12 +36,12 @@
 ### 1. 订阅额度看板（Quota HUD）
 - **左下角常驻额度卡片**：挂载在侧边栏底部，实时显示周限额与 5h 限额剩余百分比、红/橙/绿三级预警色及重置倒计时。
 - **匀速消耗基准线**：额度条上的竖线表示按时间匀速消耗时，当前时刻应剩余的额度比例。
-- **多订阅自动跟随 & 一键锁定**：直接复用 T3 Code 服务端推送的前端 `usageLimits` 状态（兼容 **Antigravity、ChatGPT / Codex、Claude** 及外部 Hub 配额源），默认自动跟随当前对话所选 Provider 切换，弹窗内可一键锁定指定主力账号。
-- **Antigravity 本地额度回退**：原生额度不可用时，只读读取 Antigravity 桌面端已有的额度快照。
+- **本机 CLI 额度**：后台通过 `codex app-server` 和 `agy usage --json` 读取 CLI 当前登录账号的额度。界面读取快照时最多每分钟发起一次自动查询，手动刷新最短间隔为 15 秒。
+- **订阅来源与回退**：本机读数优先。Antigravity CLI 不可用时，可显示桌面快照并标记为缓存。其他尚无本机读数的订阅仍兼容 T3 Code 的 `usageLimits` 和外部 Hub。额度卡默认随对话切换，也可在弹窗锁定。
 - **自动隐藏无额度占位项**：仅展示实际返回了配额窗口的订阅账号，节省弹窗空间。
 - **三种样式 + 窄边栏自适应**：支持 `进度条 / 圆环 / 极简` 三种外观，侧边栏宽度 `< 110px` 时自动折叠为紧凑双圆环。
 - **顶栏独立模型池胶囊**：当 Antigravity 对话切换到独立计费池（如 Claude / GPT / Argon / 3P）时，顶栏自动浮现该池剩余额度胶囊。
-- **详情浮窗**：支持 Antigravity 分池卡片（Gemini / Claude & GPT，周限额优先）、原生刷新命令触发及一键直达 Token 统计看板，完整继承 T3 Code 日夜与自定义主题 CSS 变量。
+- **详情浮窗**：各订阅共用额度行，Antigravity 按 Gemini、Claude / GPT 等模型池分组。支持刷新本机额度并直达 Token 统计看板，继承 T3 Code 日夜与自定义主题 CSS 变量。
 
 ### 2. 输入框底栏实时遥测胶囊与详情卡（Telemetry HUD）
 - **底栏低干扰状态胶囊**：展示上下文占用圆环 + `tok/s · TTFT`，流式输出时带实时呼吸灯。
@@ -77,8 +77,9 @@
 flowchart LR
   T3["T3 Code Desktop (Electron)"] -- "DevToolsActivePort (CDP)" --> Daemon["core/daemon.mjs"]
   Daemon -- "Runtime.evaluate 热注入" --> UI["core/runtime.js + theme.css"]
-  UI -- "只读 React Fiber / Effect-Atom" --> Quotas["T3 原生 usageLimits 状态"]
+  UI -- "补充额度来源" --> Quotas["T3 原生 usageLimits 状态"]
   UI -- "127.0.0.1 + 随机 Token API" --> Daemon
+  Daemon -- "读取订阅额度" --> CLI["Codex CLI / Antigravity CLI"]
   Daemon -- "只读解析 (node:sqlite / JSONL / LevelDB)" --> Logs["statev2.sqlite + 本地日志与缓存"]
 ```
 

@@ -86,12 +86,13 @@ import {
   getPluginRuntimeStatePath,
   getT3StateDbPath
 } from './paths.mjs';
-import { getFallbackQuotaAccounts } from './quota-fallback.mjs';
+import { createQuotaReader } from './quota-probe.mjs';
 import { getThreadTelemetry, hasSqliteSupport } from './telemetry.mjs';
 
 const DAEMON_VERSION = '0.3.1';
 const POLL_INTERVAL_MS = 2500;
 const AUTH_TOKEN = crypto.randomBytes(24).toString('hex');
+const readQuotaSnapshot = createQuotaReader();
 
 const activeClients = new Map(); // targetId -> CdpPageClient
 const ignoredUnflaggedPids = new Set();
@@ -383,13 +384,9 @@ function startHttpServer() {
         return;
       }
 
-      if (pathname === '/api/quota-fallback' && req.method === 'GET') {
-        try {
-          const accounts = await getFallbackQuotaAccounts();
-          sendJson(res, 200, { ok: true, accounts }, origin);
-        } catch (err) {
-          sendJson(res, 200, { ok: true, accounts: [], error: String(err?.message || err) }, origin);
-        }
+      if (pathname === '/api/quota' && (req.method === 'GET' || req.method === 'POST')) {
+        const quota = await readQuotaSnapshot({ refresh: req.method === 'POST' });
+        sendJson(res, 200, { ok: true, ...quota }, origin);
         return;
       }
 

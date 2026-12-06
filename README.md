@@ -36,12 +36,12 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 ### 1. Subscription Quota HUD
 - **Persistent Sidebar Quota Card**: Mounted cleanly above the sidebar footer, showing weekly and 5-hour remaining percentages, color-coded health thresholds (green / amber / red), and reset countdowns.
 - **Quota Pace Marker**: The vertical mark on a quota bar shows how much quota would remain at a steady pace for that point in the window.
-- **Multi-Provider Auto-Follow & Pinning**: Reuses T3 Code's native frontend `usageLimits` state across **Antigravity**, **ChatGPT / Codex**, **Claude**, and external hub sources. Automatically follows the active thread's provider by default, with one-click pinning in the popover.
-- **Antigravity Local Fallback**: When native limits are unavailable, the daemon reads an existing quota snapshot from Antigravity Desktop.
+- **Local CLI Quotas**: The daemon queries the accounts signed into `codex app-server` and `agy usage --json`. It queries each CLI at most once per minute while the UI polls for snapshots. Manual refreshes are limited to once every 15 seconds.
+- **Subscription Sources & Fallbacks**: Local readings take priority. Antigravity Desktop snapshots can appear as cached readings when the CLI is unavailable. Subscriptions without a local reading can use T3 Code's `usageLimits` or external hub sources. The sidebar follows the active provider by default and supports pinning in the popover.
 - **Clean Empty-Provider Filtering**: Hides enabled providers that do not report quota windows to keep the popover compact.
 - **Three Display Styles + Narrow-Sidebar Auto-Collapse**: Switch between `Bar`, `Ring`, and `Compact` styles live; automatically collapses into concentric dual rings when sidebar width `< 110px`.
 - **Header Independent Pool Capsule**: Displays a floating remaining-quota pill in the chat header whenever an Antigravity thread switches to an independent billing pool (Claude / GPT / Argon / 3P).
-- **Rich Detail Popover**: Grouped Antigravity model-pool cards (`Gemini`, `Claude / GPT`) with weekly quotas listed first, native refresh trigger, and one-click shortcut to the Token Analytics dashboard — inheriting all T3 Code light/dark/custom CSS theme variables.
+- **Quota Popover**: Shared quota rows across subscriptions, with Antigravity grouped by model pool. It offers a local refresh, a shortcut to Token Analytics, and support for T3 Code light, dark, and custom themes.
 
 ### 2. Real-Time Token Telemetry HUD
 - **Composer Bottom Status Pill**: Compact inline indicator showing a circular context-usage ring + `tok/s · TTFT` with a live pulsing dot during streaming.
@@ -77,8 +77,9 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 flowchart LR
   T3["T3 Code Desktop (Electron)"] -- "DevToolsActivePort (CDP)" --> Daemon["core/daemon.mjs"]
   Daemon -- "Runtime.evaluate Hot-Inject" --> UI["core/runtime.js + theme.css"]
-  UI -- "Read-Only React Fiber / Effect-Atom" --> Quotas["T3 Native usageLimits"]
+  UI -- "Supplemental quota sources" --> Quotas["T3 Native usageLimits"]
   UI -- "127.0.0.1 + Random Token API" --> Daemon
+  Daemon -- "Read subscription quotas" --> CLI["Codex CLI / Antigravity CLI"]
   Daemon -- "Read-Only (node:sqlite / JSONL / LevelDB)" --> Logs["statev2.sqlite + Provider Logs & Cache"]
 ```
 

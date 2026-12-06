@@ -36,8 +36,8 @@
     threadId: null,
     lastEnvId: null,
     accounts: [],
-    fallbackAccounts: [],
-    lastFallbackFetchAt: 0,
+    localQuotaAccounts: [],
+    localQuotaPending: null,
     primaryAccount: null,
     activeProviderInstanceId: null,
     activeDriver: null,
@@ -108,9 +108,9 @@
       off: '关',
       refresh: '刷新',
       refreshing: '刷新中…',
-      refreshRequested: '已请求更新额度',
-      refreshPartial: '部分环境未能刷新',
-      refreshFailed: '刷新失败，请到用量页重试',
+      refreshRequested: '已读取额度',
+      refreshPartial: '已更新部分额度',
+      refreshFailed: '暂未取到新额度',
       streamEstimateHint: '根据本地记录的输出和耗时估算',
       ttftEstimateHint: '根据本地记录的首段响应估算',
       firstCallTtft: '首调用 TTFT',
@@ -127,6 +127,10 @@
       paceIdleFull: (rem) => `满额待机：剩余 ${rem}%（首次使用后开始重置计时）`,
       quotaFullIdle: '满额 · 首次使用后开始计时',
       quotaResetUnknown: '暂未返回重置时间',
+      quotaResetPending: '等待新额度',
+      quotaLocalSource: '本机 CLI',
+      quotaCached: '缓存 · 非实时',
+      quotaMonthly: '月限额',
       telemetryLabel: '对话统计',
       currentTurn: '当前轮次',
       turnMeta: (t, s, sec) => `第${t}轮 · 共${s}步${sec !== null ? ` · 耗时${sec}` : ''}`,
@@ -384,9 +388,9 @@
       off: 'Off',
       refresh: 'Refresh',
       refreshing: 'Refreshing…',
-      refreshRequested: 'Quota refresh requested',
-      refreshPartial: 'Some environments could not refresh',
-      refreshFailed: 'Refresh failed. Retry in Usage.',
+      refreshRequested: 'Quotas read',
+      refreshPartial: 'Some quotas updated',
+      refreshFailed: 'No new quota readings',
       streamEstimateHint: 'Estimated from locally recorded output and timing',
       ttftEstimateHint: 'Estimated from the first locally recorded response',
       firstCallTtft: 'First call TTFT',
@@ -403,6 +407,10 @@
       paceIdleFull: (rem) => `Full & ready: ${rem}% left (reset timer starts on first use)`,
       quotaFullIdle: 'Full · timer starts on first use',
       quotaResetUnknown: 'Reset time unavailable',
+      quotaResetPending: 'Waiting for the next reading',
+      quotaLocalSource: 'Local CLI',
+      quotaCached: 'Cached reading',
+      quotaMonthly: 'Monthly',
       telemetryLabel: 'Thread statistics',
       currentTurn: 'Current Turn',
       turnMeta: (t, s, sec) => `Turn ${t} · ${s} step${s > 1 ? 's' : ''}${sec !== null ? ` · ${sec}` : ''}`,
@@ -1341,12 +1349,6 @@
       const isServer = (value) =>
         value?.refreshProviders?.label === 'environment-data:server:refresh-providers' &&
         typeof value.refreshProviders.run === 'function';
-      const isRunner = (value) => {
-        if (typeof value !== 'function' || value.length !== 3) return false;
-        const source = Function.prototype.toString.call(value);
-        return /\.run\([^)]*\)/.test(source) && /label\s*:[^}]{0,60}\.label/.test(source);
-      };
-
       let server = null;
       for (const href of orderUrls(['themePalette', 'runtime', '_chat.usage'])) {
         try {
@@ -1358,54 +1360,28 @@
         }
       }
 
-      let runCommand = null;
-      for (const href of orderUrls(['button', 'utils', 'runtime'])) {
-        try {
-          const mod = await import(href);
-          const runners = Object.values(mod).filter(isRunner);
-          if (runners.length === 1) { runCommand = runners[0]; break; }
-        } catch {
-          // ignore unloadable chunk
-        }
-      }
-      return { server, runCommand };
+      return { server };
     })();
     const result = await nativeQuotaHooksPromise;
-    if (!result.server || !result.runCommand) nativeQuotaHooksPromise = null;
+    if (!result.server) nativeQuotaHooksPromise = null;
     return result;
   }
 
   async function refreshProviderQuotas() {
     if (state.quotaRefresh === 'pending') return;
+    const localRead = state.localQuotaPending;
     state.quotaRefresh = 'pending';
     quotaPopover.refreshIfOpen();
     try {
-      const registry = findAtomRegistry();
-      const environmentIds = new Set();
-      for (const [atom, node] of registry?.getNodes() ?? []) {
-        if (!String(atom?.label || '').startsWith('environment-presentations')) continue;
-        const presentations = node.value();
-        if (!(presentations instanceof Map)) continue;
-        for (const [id, env] of presentations) {
-          if (env?.connection?.phase === 'connected' && env.serverConfig) environmentIds.add(id);
-        }
-      }
-      if (environmentIds.size === 0) throw new Error('No connected quota environments');
-
-      // Use the same command, chunk lookup, and limitsOnly payload as the native Usage → Limits panel.
-      const { server, runCommand } = await findNativeQuotaHooks();
-      if (!server || !runCommand) throw new Error('Native quota command unavailable');
-      const results = await Promise.allSettled([...environmentIds].map(async (environmentId) =>
-        runCommand(registry, server.refreshProviders, { environmentId, input: { limitsOnly: true } }, { reportFailure: false })
-      ));
-      const accepted = results.filter((result) => result.status === 'fulfilled' && result.value?._tag === 'Success').length;
-      state.quotaRefresh = accepted === results.length ? 'requested' : accepted > 0 ? 'partial' : 'failed';
+      await localRead;
+      const result = await daemonFetch('/api/quota', { method: 'POST', signal: AbortSignal.timeout(35_000) });
+      state.localQuotaAccounts = result.accounts;
+      state.quotaRefresh = result.freshCount === result.sourceCount ? 'requested' : result.freshCount > 0 ? 'partial' : 'failed';
     } catch {
       state.quotaRefresh = 'failed';
     }
-    quotaPopover.refreshIfOpen();
-    state.lastFallbackFetchAt = 0;
-    void refreshAllData();
+    applyQuotaAccounts();
+    renderAll();
   }
 
   function quotaRefreshMessage(tr) {
@@ -1417,71 +1393,69 @@
     }[state.quotaRefresh] || '';
   }
 
-  function renderModelQuotaCards(account, tr) {
-    const now = Date.now();
-    const locale = isZh() ? 'zh-CN' : 'en-GB';
+  function renderQuotaWindows(windows, { name, tr, now, locale, grouped = false }) {
     const warning = config.quota?.warnThresholdPct ?? 25;
     const critical = config.quota?.critThresholdPct ?? 10;
-    const currentModelPool =
-      state.activeDriver === 'antigravity' &&
-      (state.activeProviderInstanceId === account.instanceId || (!state.activeProviderInstanceId && state.primaryAccount?.id === account.id))
-        ? Q.modelToAntigravityPool(state.activeModel)
-        : null;
+    const formatPct = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
+    return windows.map((window) => {
+      const pct = window.remainingPctExact ?? window.remainingPct;
+      const pace = Q.computeWindowPace(window, now);
+      const level = Q.levelOfRemaining(pct, warning, critical);
+      const standardLabel = { weekly: tr.weekly, '5h': tr.fiveHour, monthly: tr.quotaMonthly }[window.span];
+      const label = (grouped || window.pool === 'default') && standardLabel ? standardLabel : window.label || window.id;
+      const resetTime = window.resetMs > now
+        ? new Intl.DateTimeFormat(locale, {
+            ...(window.span === '5h' ? {} : { month: '2-digit', day: '2-digit' }),
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+          }).format(window.resetMs)
+        : '';
+      const reset = resetTime
+        ? `${Q.formatResetCountdown(window.resetMs, now, isZh())}${tr.resetSuffix}`
+        : window.resetMs ? tr.quotaResetPending : pct >= 99.5 ? tr.quotaFullIdle : tr.quotaResetUnknown;
+      return `<div class="t3lui-pop-win">
+        <div class="t3lui-pop-win-head">
+          <span class="t3lui-qb-label" title="${esc(label)}">${esc(label)}</span>
+          <span class="t3lui-qb-pct" data-level="${level}">${esc(formatPct.format(pct / 100))}${renderPaceIconHtml(pace, pct, tr, 12)}</span>
+        </div>
+        ${renderQuotaTrackHtml(pct, level, pace, `${name} ${label}`, '--t3lui-popover')}
+        <div class="t3lui-pop-win-meta"><span>${esc(reset)}</span>${resetTime ? `<span>${esc(resetTime)}</span>` : ''}</div>
+      </div>`;
+    }).join('');
+  }
+
+  function renderQuotaAccountBody(account, tr, now, locale) {
+    const isModelAccount = account.driver === 'antigravity';
+    const currentModelPool = state.activeDriver === 'antigravity' && state.primaryAccount?.id === account.id
+      ? Q.modelToAntigravityPool(state.activeModel)
+      : null;
     const names = { gemini: 'Gemini', '3p': 'Claude / GPT', claude: 'Claude', gpt: 'GPT', argon: 'Argon' };
-    const groups = Q.groupAntigravityQuotaWindows(account.windows);
-    const formatTime = (ts, withDate = false) => new Date(ts).toLocaleString(locale, {
-      ...(withDate ? { month: '2-digit', day: '2-digit' } : {}),
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23'
-    });
-    const updatedAt = Q.parseResetMs(account.updatedAt);
-    const updated = updatedAt
-      ? tr.quotaUpdated(Q.formatQuotaUpdateAge(updatedAt, now, locale))
-      : '';
-    const cards = groups.map(({ pool, windows }) => {
+    const content = isModelAccount ? Q.groupAntigravityQuotaWindows(account.windows).map(({ pool, windows }) => {
       const current = pool === currentModelPool ||
         (pool === '3p' && (currentModelPool === 'claude' || currentModelPool === 'gpt'));
       const name = names[pool] || tr.otherModels;
-      const rows = windows.map((window) => {
-        const pct = window.remainingPctExact.toFixed(1);
-        const pace = Q.computeWindowPace ? Q.computeWindowPace(window, now) : null;
-        const level = Q.levelOfRemaining(window.remainingPctExact, warning, critical);
-        const label = window.span === 'weekly' ? tr.weekly : window.span === '5h' ? tr.fiveHour : window.label;
-        const reset = window.resetMs
-          ? `${Q.formatResetCountdown(window.resetMs, now, isZh())}${tr.resetSuffix} (${formatTime(window.resetMs, window.span !== '5h')})`
-          : window.remainingPctExact >= 99.5
-            ? tr.quotaFullIdle
-            : tr.quotaResetUnknown;
-        return `<div class="t3lui-model-window">
-          <div class="t3lui-model-window-head">
-            <span class="t3lui-qb-label">${esc(label)}</span>
-            <span class="t3lui-qb-pct" data-level="${level}">${esc(tr.quotaRemaining(pct))}${renderPaceIconHtml(pace, window.remainingPctExact, tr, 12.5)}</span>
-          </div>
-          ${renderQuotaTrackHtml(pct, level, pace, `${name} ${label}`, '--t3lui-popover')}
-          ${reset ? `<div class="t3lui-model-reset">${esc(reset)}</div>` : ''}
-        </div>`;
-      }).join('');
-      return `<section class="t3lui-pop-acc t3lui-model-card">
-        <div class="t3lui-model-card-head">
-          <span class="t3lui-pop-acc-name">${esc(name)}</span>
+      return `<section class="t3lui-pop-quota-group">
+        <div class="t3lui-pop-quota-group-head">
+          <strong>${esc(name)}</strong>
           ${current ? `<span class="t3lui-pop-tag">${esc(tr.activeTag)}</span>` : ''}
         </div>
-        ${rows}
+        <div class="t3lui-pop-win-list">${renderQuotaWindows(windows, { name, tr, now, locale, grouped: true })}</div>
       </section>`;
-    }).join('');
-
-    return `
-      <div class="t3lui-model-cards">
-        ${cards || `<div class="t3lui-model-reset">${esc(account.unavailableMessage || tr.noQuota)}</div>`}
-      </div>
-      ${updated ? `<div class="t3lui-model-updated" title="${esc(formatTime(updatedAt, true))}">${esc(updated)}</div>` : ''}`;
+    }).join('') : `<div class="t3lui-pop-win-list">${renderQuotaWindows(Q.orderQuotaWindows(account.windows), {
+      name: account.displayName, tr, now, locale
+    })}</div>`;
+    const updatedAt = Q.parseResetMs(account.updatedAt);
+    const source = account.stale || account.unavailableReason ? tr.quotaCached
+      : account.sourceKind?.endsWith('-cli') ? tr.quotaLocalSource : '';
+    const updated = updatedAt ? tr.quotaUpdated(Q.formatQuotaUpdateAge(updatedAt, now, locale)) : '';
+    return `${content}${source || updated ? `<div class="t3lui-pop-quota-meta">
+      <span>${esc(source)}</span>${updated ? `<time datetime="${new Date(updatedAt).toISOString()}">${esc(updated)}</time>` : ''}
+    </div>` : ''}`;
   }
 
   function renderQuotaPopover(popEl) {
     const tr = t();
-    const warn = config.quota?.warnThresholdPct ?? 25;
-    const crit = config.quota?.critThresholdPct ?? 10;
+    const now = Date.now();
+    const locale = isZh() ? 'zh-CN' : 'en-GB';
     const accounts = state.accounts.filter((a) => Array.isArray(a.windows) && a.windows.length > 0);
     const primaryId = state.primaryAccount?.id || '';
     const isPinnedMode = !config.quota?.autoFollowProvider && Boolean(config.quota?.pinnedProviderId);
@@ -1491,7 +1465,6 @@
     const selectedId = accounts.some((a) => a.id === state.popAccId)
       ? state.popAccId
       : (accounts.find((a) => a.id === primaryId) || accounts[0] || {}).id;
-    const visibleAccounts = accounts;
     const tabsHtml = accounts.length > 1
       ? `<div class="t3lui-pop-tabs" role="tablist">${accounts.map((a) => `<button type="button" role="tab" class="t3lui-pop-tab ${a.id === selectedId ? 'is-active' : ''}" aria-selected="${a.id === selectedId}" data-t3lui-acc="${esc(a.id)}" title="${esc(a.displayName)}"><span class="t3lui-pop-tab-dot ${a.id === primaryId ? 'is-live' : ''}"></span><span class="t3lui-pop-tab-txt">${esc(a.displayName)}</span></button>`).join('')}</div>`
       : '';
@@ -1499,46 +1472,18 @@
     const accountsHtml =
       accounts.length === 0
         ? `<div style="color:var(--t3lui-fg-muted);padding:8px 0">${esc(tr.noQuota)}</div>`
-        : visibleAccounts
+        : accounts
             .map((acc) => {
               const isActive = acc.id === primaryId;
               const isPinned = !config.quota?.autoFollowProvider && config.quota?.pinnedProviderId === acc.id;
               const isModelAccount = acc.driver === 'antigravity';
               const localProfile = isModelAccount
                 ? (acc.localProfile ||
-                  (acc.instanceId === profile?.instanceId && acc.credentialFingerprint === profile.fingerprint
+                  (profile && acc.instanceId === profile.instanceId && acc.credentialFingerprint === profile.fingerprint
                     ? profile
                     : null))
                 : null;
-              const winHtml =
-                isModelAccount ? renderModelQuotaCards(acc, tr)
-                : acc.windows.length === 0
-                  ? `<div style="font-size:11px;color:var(--t3lui-fg-muted)">${esc(acc.unavailableMessage || '--')}</div>`
-                  : Q.orderQuotaWindows(acc.windows)
-                      .map((w) => {
-                        const lvl = Q.levelOfRemaining(w.remainingPct, warn, crit);
-                        const pace = Q.computeWindowPace ? Q.computeWindowPace(w) : null;
-                        const resetStr = w.resetMs
-                          ? `${Q.formatResetCountdown(w.resetMs, Date.now(), isZh())}${tr.resetSuffix}`
-                          : w.remainingPct >= 99.5
-                            ? tr.quotaFullIdle
-                            : '';
-                        const winLabel =
-                          w.span === 'weekly' && w.pool === 'default'
-                            ? tr.weekly
-                            : w.span === '5h' && w.pool === 'default'
-                              ? tr.fiveHour
-                              : w.label || w.id;
-                        return `<div class="t3lui-pop-win">
-                          <span class="t3lui-qb-label" title="${esc(winLabel)}">${esc(winLabel)}</span>
-                          ${renderQuotaTrackHtml(w.remainingPct, lvl, pace, winLabel, '--t3lui-popover')}
-                          <span class="t3lui-qb-pct" data-level="${lvl}">${w.remainingPct}%${renderPaceIconHtml(pace, w.remainingPct, tr, 12.5)}</span>
-                          ${resetStr ? `<span class="t3lui-pop-win-meta">${esc(resetStr)}</span>` : ''}
-                        </div>`;
-                      })
-                      .join('');
-
-              return `<div class="t3lui-pop-pane ${acc.id === selectedId ? 'is-shown' : ''}" data-t3lui-pane="${esc(acc.id)}"><div class="t3lui-pop-acc ${isActive ? 'is-active' : ''}">
+              return `<div class="t3lui-pop-pane ${acc.id === selectedId ? 'is-shown' : ''}" data-t3lui-pane="${esc(acc.id)}"${acc.id === selectedId ? '' : ' inert'}><div class="t3lui-pop-acc">
                 <div class="t3lui-pop-acc-head">
                   <span class="t3lui-pop-acc-identity">
                     <span class="t3lui-pop-acc-name">
@@ -1552,7 +1497,7 @@
                     ${esc(isPinned ? tr.pinned : tr.pin)}
                   </button>
                 </div>
-                <div class="t3lui-pop-win-list">${winHtml}</div>
+                ${renderQuotaAccountBody(acc, tr, now, locale)}
               </div></div>`;
             })
             .join('');
@@ -1613,7 +1558,9 @@
           b.setAttribute('aria-selected', String(on));
         });
         popEl.querySelectorAll('[data-t3lui-pane]').forEach((p) => {
-          p.classList.toggle('is-shown', p.getAttribute('data-t3lui-pane') === id);
+          const on = p.getAttribute('data-t3lui-pane') === id;
+          p.classList.toggle('is-shown', on);
+          p.inert = !on;
         });
       });
     });
@@ -1760,6 +1707,7 @@
 
     const tr = t();
     const acc = state.primaryAccount;
+    btn.title = acc?.stale || acc?.unavailableReason ? tr.quotaCached : '';
     const warn = config.quota?.warnThresholdPct ?? 25;
     const crit = config.quota?.critThresholdPct ?? 10;
     const style = state.isSidebarCompact ? 'compact-width' : config.quota?.style || 'bar';
@@ -4578,6 +4526,20 @@
     renderAnalyticsForecastOnly();
   }
 
+  function applyQuotaAccounts() {
+    const localAccounts = state.localQuotaAccounts;
+    const localDrivers = new Set(localAccounts.map(({ driver }) => driver));
+    // Native-only integrations can still supply accounts that the local CLI readers don't cover.
+    const supplemental = readQuotasFromRegistry().filter(({ driver }) => !localDrivers.has(driver));
+    state.accounts = [...localAccounts, ...supplemental];
+    state.primaryAccount = Q.selectPrimaryAccount(state.accounts, {
+      autoFollowProvider: config.quota?.autoFollowProvider !== false,
+      pinnedProviderId: config.quota?.pinnedProviderId || null,
+      activeProviderInstanceId: state.activeProviderInstanceId,
+      activeDriver: state.activeDriver
+    });
+  }
+
   async function refreshAllData() {
     const envId = extractActiveEnvIdFromUrl();
     if (envId) state.lastEnvId = envId;
@@ -4592,9 +4554,6 @@
       state.streamTracker.lastResult = null;
       renderTelemetryPill();
     }
-    const hasMountedRegistry = Boolean(findAtomRegistry());
-    const nativeAccounts = readQuotasFromRegistry();
-
     if (threadId) {
       try {
         const res = await daemonFetch(`/api/metrics?threadId=${encodeURIComponent(threadId)}`);
@@ -4615,37 +4574,15 @@
       state.activeModel = detectComposerModelHint();
     }
 
-    const hasNativeAntigravity = nativeAccounts.some((a) => a.driver === 'antigravity' && a.windows.length > 0);
-    if (hasMountedRegistry && !hasNativeAntigravity && Date.now() - state.lastFallbackFetchAt >= 15000) {
-      state.lastFallbackFetchAt = Date.now();
-      try {
-        const fb = await daemonFetch('/api/quota-fallback');
-        if (fb?.ok && Array.isArray(fb.accounts)) {
-          state.fallbackAccounts = fb.accounts;
-        }
-      } catch {
-        // keep last known fallback accounts
-      }
+    if (!state.localQuotaPending && state.quotaRefresh !== 'pending' && config.enabled !== false &&
+        (config.modules?.quotaBar !== false || config.modules?.headerPoolPill !== false || config.modules?.tokenAnalytics !== false)) {
+      state.localQuotaPending = daemonFetch('/api/quota', { signal: AbortSignal.timeout(3000) })
+        .then(({ accounts }) => { state.localQuotaAccounts = accounts; })
+        .catch(() => { state.localQuotaAccounts = state.localQuotaAccounts.map((account) => ({ ...account, stale: true })); })
+        .finally(() => { state.localQuotaPending = null; });
     }
-
-    const mergedAccounts = [...nativeAccounts];
-    for (const fbAcc of state.fallbackAccounts || []) {
-      const exists = mergedAccounts.some(
-        (a) => (a.driver === fbAcc.driver || a.id === fbAcc.id) && a.windows.length > 0
-      );
-      if (!exists && Array.isArray(fbAcc.windows) && fbAcc.windows.length > 0) {
-        mergedAccounts.push(fbAcc);
-      }
-    }
-    state.accounts = mergedAccounts;
-
-    state.primaryAccount = Q.selectPrimaryAccount(state.accounts, {
-      autoFollowProvider: config.quota?.autoFollowProvider !== false,
-      pinnedProviderId: config.quota?.pinnedProviderId || null,
-      activeProviderInstanceId: state.activeProviderInstanceId,
-      activeDriver: state.activeDriver
-    });
-
+    await state.localQuotaPending;
+    applyQuotaAccounts();
     renderAll();
   }
 

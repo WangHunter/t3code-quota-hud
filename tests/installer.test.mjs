@@ -118,11 +118,13 @@ test('injected telemetry polls the thread from desktop, web and linked routes', 
     };
     const requests = [];
     const result = vm.runInNewContext(bundle.script, {
+      AbortSignal,
       window,
       document,
       setInterval() {},
       fetch(url) {
-        requests.push(new URL(url).searchParams.get('threadId'));
+        const requestUrl = new URL(url);
+        if (requestUrl.pathname === '/api/metrics') requests.push(requestUrl.searchParams.get('threadId'));
         return new Promise(() => {});
       }
     });
