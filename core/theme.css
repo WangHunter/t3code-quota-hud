@@ -548,6 +548,12 @@
   border-top: 1px solid var(--t3lui-border);
 }
 
+.t3lui-pop-quota-meta.is-stale {
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+}
+
 .t3lui-model-plan {
   padding: 1px 6px;
   border-radius: 999px;

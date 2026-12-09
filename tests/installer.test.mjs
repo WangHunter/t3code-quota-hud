@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import { loadConfig, mergeConfig, saveConfig } from '../core/config.mjs';
 import { buildInjectionBundle, evaluateColdStartRelaunchDecision } from '../core/daemon.mjs';
+import * as quotaLogic from '../core/quota-logic.mjs';
 import {
   addCdpArgToString,
   buildDaemonVbsContent,
@@ -133,6 +135,68 @@ test('injected telemetry polls the thread from desktop, web and linked routes', 
   }
 });
 
+test('an old quota response cannot remount the sidebar after hot reinjection', async () => {
+  const runtime = fs.readFileSync(new URL('../core/runtime.js', import.meta.url), 'utf8');
+  const window = { location: new URL('t3code://app/#/') };
+  window.top = window;
+  const elements = new Map();
+  const mount = {
+    appendChild(element) {
+      element.parentElement = this;
+      elements.set(element.id, element);
+    }
+  };
+  const sidebar = { ...mount, querySelector: () => null };
+  const document = {
+    head: mount,
+    body: mount,
+    getElementById: (id) => elements.get(id),
+    querySelector: (selector) => selector === '[data-slot="sidebar-inner"]' ? sidebar : null,
+    createElement: () => ({
+      ...mount,
+      classList: { contains: () => false, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      remove() { elements.delete(this.id); }
+    }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const oldQuota = Promise.withResolvers();
+  const newQuota = Promise.withResolvers();
+  const replies = [oldQuota.promise, newQuota.promise];
+  const context = vm.createContext({
+    AbortSignal, window, document,
+    __T3LUI_QUOTA_LOGIC__: quotaLogic,
+    setInterval() {},
+    clearInterval() {},
+    fetch: () => replies.shift()
+  });
+  const inject = (version) => {
+    window.__t3LocalUiTeardown?.();
+    context.__T3LUI_BOOT__ = {
+      version,
+      css: version,
+      apiBase: 'http://127.0.0.1:45678',
+      config: { modules: { headerPoolPill: false, telemetryPill: false, tokenAnalytics: false } }
+    };
+    vm.runInContext(runtime, context);
+  };
+
+  inject('old');
+  inject('new');
+  assert.equal(replies.length, 0);
+  const quotaResponse = { ok: true, json: async () => ({ accounts: [] }) };
+  oldQuota.resolve(quotaResponse);
+  await setImmediate();
+  assert.equal(document.getElementById('t3lui-sidebar-quota-btn'), undefined);
+  assert.equal(document.getElementById('t3lui-style').textContent, 'new');
+
+  newQuota.resolve(quotaResponse);
+  await setImmediate();
+  assert.ok(document.getElementById('t3lui-sidebar-quota-btn'));
+});
+
 test('Windows relaunch passes proxy values literally to PowerShell', { skip: process.platform !== 'win32' }, () => {
   const proxy = "http://user: p'$`%&汉字@127.0.0.1:2080";
   const lines = buildWindowsProxyEnvironmentScript({
@@ -152,13 +216,13 @@ test('Windows relaunch passes proxy values literally to PowerShell', { skip: pro
   assert.deepEqual(result.stdout.trim().split(/\r?\n/), [proxy, 'localhost,127.0.0.1', '1']);
 });
 
-test('buildDaemonVbsContent starts with BOM, doubles quotes, and hides console window', () => {
+test('buildDaemonVbsContent launches the daemon hidden and keeps the task running', () => {
   const vbs = buildDaemonVbsContent('C:\\Program Files\\Node "v22"\\node.exe', 'C:\\Users\\demo\\.t3\\local-ui\\core\\daemon.mjs');
   assert.ok(vbs.startsWith('\uFEFF'));
   assert.ok(vbs.includes('CreateObject("WScript.Shell")'));
-  assert.ok(vbs.includes('WshShell.Run ""'));
+  assert.ok(vbs.includes('WshShell.Run(""'));
   assert.ok(vbs.includes('""C:\\Program Files\\Node ""v22""\\node.exe"" ""C:\\Users\\demo\\.t3\\local-ui\\core\\daemon.mjs""'));
-  assert.ok(vbs.trimEnd().endsWith(', 0, False'));
+  assert.ok(vbs.trimEnd().endsWith(', 0, True)'));
 });
 
 test('buildScheduledTaskXml generates valid UTF-16 Task Scheduler XML with optional triggers', () => {
@@ -181,6 +245,15 @@ test('buildScheduledTaskXml generates valid UTF-16 Task Scheduler XML with optio
   assert.ok(xmlWithTriggers.includes('<LogonTrigger>'));
   assert.ok(xmlWithTriggers.includes('<Interval>PT5M</Interval>'));
   assert.ok(xmlWithTriggers.includes('<StateChange>SessionUnlock</StateChange>'));
+  assert.ok(xmlWithTriggers.includes('<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>'));
+
+  const existingTriggers = '<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>';
+  const xmlWithExistingTriggers = buildScheduledTaskXml({ vbsPath: 'T3LocalUiDaemon.vbs', existingTriggers });
+  assert.ok(xmlWithExistingTriggers.includes(existingTriggers));
+  assert.ok(!xmlWithExistingTriggers.includes('<TimeTrigger>'));
+  const xmlWithDisabledTriggers = buildScheduledTaskXml({ vbsPath: 'T3LocalUiDaemon.vbs', existingTriggers, includeTriggers: false });
+  assert.ok(xmlWithDisabledTriggers.includes('<Triggers />'));
+  assert.ok(!xmlWithDisabledTriggers.includes('<LogonTrigger>'));
 
   const xmlNoTriggers = buildScheduledTaskXml({
     taskName: 'T3LocalUiRelaunch',

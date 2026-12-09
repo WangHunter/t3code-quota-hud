@@ -81,3 +81,27 @@ test('desktop cache can render while the Antigravity CLI query is still pending'
   complete(sample);
   assert.deepEqual((await refresh).accounts, [{ ...sample, stale: false }]);
 });
+
+test('manual-only mode keeps polling quiet and marks an aging manual reading stale', async () => {
+  let now = NOW;
+  let calls = 0;
+  const sample = { driver: 'antigravity', windows: [{ remainingPct: 96 }] };
+  const read = createQuotaReader({
+    readers: { antigravity: () => { calls += 1; return sample; } },
+    readDesktop: () => [],
+    clock: () => now
+  });
+
+  assert.deepEqual((await read({ autoRefresh: false })).accounts, []);
+  now += 60_000;
+  assert.deepEqual((await read({ autoRefresh: false })).accounts, []);
+  assert.equal(calls, 0);
+  const manual = await read({ autoRefresh: false, refresh: true });
+  assert.deepEqual(manual.accounts, [{ ...sample, stale: false }]);
+  assert.equal(manual.freshCount, 1);
+  now += 60_000;
+  const aged = await read({ autoRefresh: false });
+  assert.deepEqual(aged.accounts, [{ ...sample, stale: true }]);
+  assert.equal(aged.freshCount, 0);
+  assert.equal(calls, 1);
+});

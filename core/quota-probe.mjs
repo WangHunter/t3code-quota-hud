@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { normalizeProvidersQuota } from './quota-logic.mjs';
 import { getFallbackQuotaAccounts, normalizeAntigravityCachePayload } from './quota-fallback.mjs';
+import { quietQuotaCommand } from './quota-windows.mjs';
 
 const execFileAsync = promisify(execFile);
 const MIN_REFRESH_MS = 15_000;
@@ -62,8 +63,10 @@ export function normalizeAntigravityCliQuota(payload, now = Date.now()) {
 async function readAntigravityQuota() {
   const userBin = path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe');
   const bin = process.platform === 'win32' && process.env.LOCALAPPDATA && fs.existsSync(userBin) ? userBin : 'agy';
-  const run = execFileAsync(bin, ['usage', '--json'], {
-    cwd: os.homedir(), timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true
+  const timeout = 30_000;
+  const [command, args] = await quietQuotaCommand(bin, ['usage', '--json'], timeout);
+  const run = execFileAsync(command, args, {
+    cwd: os.homedir(), timeout, maxBuffer: 1024 * 1024, windowsHide: true
   });
   run.child.stdin.end();
   const { stdout } = await run;
@@ -91,10 +94,12 @@ function codexCommand() {
   return ['codex', args];
 }
 
-function readCodexQuota() {
+async function readCodexQuota() {
   const [command, args] = codexCommand();
+  const timeout = 20_000;
+  const [exe, launchArgs] = await quietQuotaCommand(command, args, timeout);
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn(exe, launchArgs, { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const lines = createInterface({ input: child.stdout });
     let finished = false;
     const finish = (result = null) => {
@@ -107,7 +112,7 @@ function readCodexQuota() {
       resolve(result);
     };
     const send = (value) => child.stdin.write(`${JSON.stringify(value)}\n`);
-    const timer = setTimeout(finish, 20_000);
+    const timer = setTimeout(finish, timeout);
     child.on('error', () => finish());
     child.on('close', () => finish());
     child.stdin.on('error', () => finish());
@@ -134,26 +139,28 @@ export function createQuotaReader({
   readDesktop = getFallbackQuotaAccounts,
   clock = Date.now
 } = {}) {
-  const sources = Object.values(readers).map((read) => ({ read, startedAt: -Infinity, pending: null, account: null, fresh: false }));
+  const sources = Object.values(readers).map((read) => ({ read, startedAt: -Infinity, readAt: -Infinity, pending: null, account: null }));
   let desktop = null;
   let desktopReadAt = -Infinity;
   let desktopPending = null;
+
+  const isFresh = (source) => clock() - source.readAt < AUTO_REFRESH_MS;
 
   function sample(source, force) {
     if (source.pending) return source.pending;
     if (clock() - source.startedAt < (force ? MIN_REFRESH_MS : AUTO_REFRESH_MS)) return null;
     source.startedAt = clock();
     source.pending = Promise.resolve().then(source.read).catch(() => null).then((account) => {
-      source.fresh = Boolean(account);
+      source.readAt = account ? clock() : -Infinity;
       if (account) source.account = account;
       source.pending = null;
     });
     return source.pending;
   }
 
-  return async function getQuotaSnapshot({ refresh = false } = {}) {
-    const reads = sources.map((source) => sample(source, refresh));
-    if (!sources.some(({ account, fresh }) => account?.driver === 'antigravity' && fresh) &&
+  return async function getQuotaSnapshot({ refresh = false, autoRefresh = true } = {}) {
+    const reads = refresh || autoRefresh ? sources.map((source) => sample(source, refresh)) : [];
+    if (!sources.some((source) => source.account?.driver === 'antigravity' && isFresh(source)) &&
         !desktopPending && clock() - desktopReadAt >= FALLBACK_REFRESH_MS) {
       desktopReadAt = clock();
       desktopPending = Promise.resolve().then(readDesktop).then(([account]) => {
@@ -162,8 +169,8 @@ export function createQuotaReader({
     }
     if (refresh) await Promise.all(reads);
 
-    const accounts = sources.flatMap(({ account, fresh }) => account ? [{ ...account, stale: !fresh }] : []);
+    const accounts = sources.flatMap((source) => source.account ? [{ ...source.account, stale: !isFresh(source) }] : []);
     if (desktop && !accounts.some(({ driver }) => driver === 'antigravity')) accounts.push(desktop);
-    return { accounts, freshCount: sources.filter(({ fresh }) => fresh).length, sourceCount: sources.length };
+    return { accounts, freshCount: accounts.filter(({ stale }) => !stale).length, sourceCount: sources.length };
   };
 }

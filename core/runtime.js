@@ -29,6 +29,7 @@
   const COMPACT_SIDEBAR_PX = 110;
 
   const cleanups = [];
+  let disposed = false;
   let cachedRegistry = null;
   let lastRegistryScanAt = 0;
 
@@ -1376,7 +1377,7 @@
       await localRead;
       const result = await daemonFetch('/api/quota', { method: 'POST', signal: AbortSignal.timeout(35_000) });
       state.localQuotaAccounts = result.accounts;
-      state.quotaRefresh = result.freshCount === result.sourceCount ? 'requested' : result.freshCount > 0 ? 'partial' : 'failed';
+      state.quotaRefresh = result.freshCount === 0 ? 'failed' : result.freshCount === result.sourceCount ? 'requested' : 'partial';
     } catch {
       state.quotaRefresh = 'failed';
     }
@@ -1444,12 +1445,14 @@
       name: account.displayName, tr, now, locale
     })}</div>`;
     const updatedAt = Q.parseResetMs(account.updatedAt);
-    const source = account.stale || account.unavailableReason ? tr.quotaCached
+    const stale = account.stale || account.unavailableReason;
+    const source = stale ? tr.quotaCached
       : account.sourceKind?.endsWith('-cli') ? tr.quotaLocalSource : '';
     const updated = updatedAt ? tr.quotaUpdated(Q.formatQuotaUpdateAge(updatedAt, now, locale)) : '';
-    return `${content}${source || updated ? `<div class="t3lui-pop-quota-meta">
+    const meta = source || updated ? `<div class="t3lui-pop-quota-meta${stale ? ' is-stale' : ''}">
       <span>${esc(source)}</span>${updated ? `<time datetime="${new Date(updatedAt).toISOString()}">${esc(updated)}</time>` : ''}
-    </div>` : ''}`;
+    </div>` : '';
+    return stale ? meta + content : content + meta;
   }
 
   function renderQuotaPopover(popEl) {
@@ -4403,6 +4406,7 @@
   }
 
   function syncSettingsAnalyticsMount() {
+    if (disposed) return;
     if (!A || config.enabled === false || config.modules?.tokenAnalytics === false) {
       document.getElementById(TA_NAV_SECTION_ID)?.remove();
       document.getElementById(TA_PANEL_ID)?.remove();
@@ -4516,6 +4520,7 @@
   // ==========================================================================
 
   function renderAll() {
+    if (disposed) return;
     ensureStyle();
     renderSidebarQuotaCard();
     renderHeaderPoolPill();
@@ -4644,6 +4649,7 @@
   });
 
   window.__t3LocalUiTeardown = () => {
+    disposed = true;
     while (cleanups.length > 0) {
       const fn = cleanups.pop();
       try {

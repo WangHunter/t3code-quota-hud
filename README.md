@@ -36,7 +36,7 @@ A subscription quota dashboard and token telemetry HUD for T3 Code, using local 
 ### 1. Subscription Quota HUD
 - **Persistent Sidebar Quota Card**: Mounted cleanly above the sidebar footer, showing weekly and 5-hour remaining percentages, color-coded health thresholds (green / amber / red), and reset countdowns.
 - **Quota Pace Marker**: The vertical mark on a quota bar shows how much quota would remain at a steady pace for that point in the window.
-- **Local CLI Quotas**: The daemon queries the accounts signed into `codex app-server` and `agy usage --json`. It queries each CLI at most once per minute while the UI polls for snapshots. Manual refreshes are limited to once every 15 seconds.
+- **Local CLI Quotas**: The daemon queries the accounts signed into `codex app-server` and `agy usage --json`. It queries each CLI at most once per minute while the UI polls for snapshots. Manual refreshes are limited to once every 15 seconds. Set `quota.autoRefresh` to `false` to query the CLIs only when you click Refresh.
 - **Subscription Sources & Fallbacks**: Local readings take priority. Antigravity Desktop snapshots can appear as cached readings when the CLI is unavailable. Subscriptions without a local reading can use T3 Code's `usageLimits` or external hub sources. The sidebar follows the active provider by default and supports pinning in the popover.
 - **Clean Empty-Provider Filtering**: Hides enabled providers that do not report quota windows to keep the popover compact.
 - **Three Display Styles + Narrow-Sidebar Auto-Collapse**: Switch between `Bar`, `Ring`, and `Compact` styles live; automatically collapses into concentric dual rings when sidebar width `< 110px`.

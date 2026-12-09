@@ -14,6 +14,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     cdpAutoRelaunch: true
   },
   quota: {
+    autoRefresh: true,
     style: 'bar', // 'bar' | 'ring' | 'compact'
     clickAction: 'popover', // 'popover' | 'refresh' | 'usage' | 'analytics'
     show5hReset: false,
@@ -108,6 +109,7 @@ export function mergeConfig(raw) {
       cdpAutoRelaunch: modules.cdpAutoRelaunch !== false
     },
     quota: {
+      autoRefresh: quota.autoRefresh !== false,
       style: normalizeQuotaStyle(quota.style ?? DEFAULT_CONFIG.quota.style),
       clickAction: normalizeClickAction(quota.clickAction ?? DEFAULT_CONFIG.quota.clickAction),
       show5hReset: Boolean(quota.show5hReset ?? DEFAULT_CONFIG.quota.show5hReset),

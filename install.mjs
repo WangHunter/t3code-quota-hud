@@ -24,6 +24,7 @@ import {
   getT3StateDbPath
 } from './core/paths.mjs';
 import { importRelayBillingFile } from './core/relay-billing.mjs';
+import { prepareWindowsQuotaHost } from './core/quota-windows.mjs';
 import { hasSqliteSupport } from './core/telemetry.mjs';
 
 const args = process.argv.slice(2);
@@ -260,7 +261,7 @@ function getStartupVbsPath() {
 
 export function buildDaemonVbsContent(nodeExe, daemonPath) {
   const cmd = `"${nodeExe}" "${daemonPath}"`.replace(/"/g, '""');
-  return `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
+  return `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWScript.Quit WshShell.Run("${cmd}", 0, True)\r\n`;
 }
 
 function xmlEscape(str) {
@@ -284,7 +285,8 @@ export function buildScheduledTaskXml({
   principalId = '',
   userSid = '',
   includeTriggers = true,
-  startBoundary = ''
+  startBoundary = '',
+  existingTriggers = ''
 }) {
   const author = userAuthor || principalId || os.userInfo().username;
   const principal = principalId || userSid || author;
@@ -331,7 +333,7 @@ export function buildScheduledTaskXml({
     '    </Principal>',
     '  </Principals>',
     '  <Settings>',
-    '    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>',
+    `    <MultipleInstancesPolicy>${taskName === DAEMON_TASK_NAME ? 'IgnoreNew' : 'Parallel'}</MultipleInstancesPolicy>`,
     '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
     '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
     '    <StartWhenAvailable>true</StartWhenAvailable>',
@@ -339,7 +341,7 @@ export function buildScheduledTaskXml({
     '    <Enabled>true</Enabled>',
     '    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>',
     '  </Settings>',
-    ...triggersBlock,
+    ...(includeTriggers && existingTriggers ? [existingTriggers] : triggersBlock),
     '  <Actions Context="Author">',
     '    <Exec>',
     '      <Command>wscript.exe</Command>',
@@ -412,6 +414,15 @@ function installWindowsScheduledTask(vbsPath, { noStartup = NO_STARTUP } = {}) {
   if (process.platform !== 'win32') {
     return { ok: false, method: 'unsupported', taskName: DAEMON_TASK_NAME };
   }
+  const previous = spawnSync('schtasks', ['/Query', '/TN', DAEMON_TASK_NAME, '/XML'], {
+    windowsHide: true, timeout: 4000
+  });
+  const previousXml = previous.status === 0
+    ? previous.stdout.toString(previous.stdout[0] === 0xff || previous.stdout[1] === 0 ? 'utf16le' : 'utf8')
+    : '';
+  const existingTriggers = /t3localuidaemon\.vbs/i.test(previousXml)
+    ? previousXml.match(/<Triggers(?:\s*\/>|>[\s\S]*?<\/Triggers>)/i)?.[0]
+    : '';
   const identity = resolveWindowsUserIdentity();
   const xml = buildScheduledTaskXml({
     taskName: DAEMON_TASK_NAME,
@@ -419,7 +430,8 @@ function installWindowsScheduledTask(vbsPath, { noStartup = NO_STARTUP } = {}) {
     userAuthor: identity.userAuthor,
     principalId: identity.principalId,
     userSid: identity.userSid,
-    includeTriggers: true
+    includeTriggers: !noStartup,
+    existingTriggers
   });
 
   const tmpXmlPath = path.join(os.tmpdir(), `t3lui-task-${process.pid}.xml`);
@@ -634,6 +646,7 @@ async function cmdInstall() {
   const userCfgPath = path.join(installedUser, 'config.json');
 
   copyDirFiles(CORE_DIR, installedCore);
+  const quotaHostReady = process.platform !== 'win32' || Boolean(await prepareWindowsQuotaHost(installedCore).catch(() => null));
   fs.mkdirSync(installedUser, { recursive: true });
   if (!fs.existsSync(userCfgPath)) {
     fs.copyFileSync(path.join(PROJECT_ROOT, 'user', 'config.json'), userCfgPath);
@@ -658,6 +671,7 @@ async function cmdInstall() {
     ok: daemonStatus.running,
     installedDir: pluginHome,
     configPath: userCfgPath,
+    quotaHostReady,
     vbsPath,
     scheduledTask,
     launchMethod: daemonStatus.launchMethod,
@@ -671,6 +685,7 @@ async function cmdInstall() {
     '=== t3code-quota-hud Installed ===',
     `Install Dir  : ${pluginHome}`,
     `Config File  : ${userCfgPath}`,
+    ...(quotaHostReady ? [] : ['Silent quota host could not be prepared. Local readers will retry on refresh.']),
     `Shortcuts    : ${shortcutRes.patched.length} patched (--remote-debugging-port=0)`,
     ...(scheduledTask.supported
       ? [`ScheduledTask: ${scheduledTask.registered ? 'Registered' : 'Missing'} (${scheduledTask.taskName})`]

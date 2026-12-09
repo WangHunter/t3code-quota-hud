@@ -385,7 +385,10 @@ function startHttpServer() {
       }
 
       if (pathname === '/api/quota' && (req.method === 'GET' || req.method === 'POST')) {
-        const quota = await readQuotaSnapshot({ refresh: req.method === 'POST' });
+        const quota = await readQuotaSnapshot({
+          refresh: req.method === 'POST',
+          autoRefresh: currentBundle?.config.quota.autoRefresh ?? loadConfig().quota.autoRefresh
+        });
         sendJson(res, 200, { ok: true, ...quota }, origin);
         return;
       }
