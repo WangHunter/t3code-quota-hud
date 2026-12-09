@@ -1,4 +1,4 @@
-﻿/* t3code-local-ui 鈥?Scoped styles inheriting T3 Code theme variables */
+/* t3code-local-ui — Scoped styles inheriting T3 Code theme variables */
 
 :root {
   --t3lui-ok: #22c55e;
@@ -552,6 +552,40 @@
   margin: 0 0 6px;
   padding: 0;
   border: 0;
+}
+
+.t3lui-pop-reset-credits {
+  margin-top: auto;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, #6366f1 22%, var(--t3lui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, #6366f1 7%, var(--t3lui-popover));
+}
+
+.t3lui-pop-reset-credits-head,
+.t3lui-pop-reset-credits-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.t3lui-pop-reset-credits-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #6366f1 14%, transparent);
+  color: var(--t3lui-fg);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.t3lui-pop-reset-credits-meta {
+  margin-top: 3px;
+  flex-wrap: wrap;
+  color: var(--t3lui-fg-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .t3lui-model-plan {
@@ -3152,6 +3186,9 @@ nav.t3lui-ta-nav-active [data-settings-section][aria-current="page"]:hover {
 
 .t3lui-pop-pane {
   grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;

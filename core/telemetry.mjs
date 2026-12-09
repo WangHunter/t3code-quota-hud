@@ -84,7 +84,6 @@ function readCodexResponseTiming(db, threadId, runId) {
   const updates = db.prepare(
     `SELECT json_extract(payload_json, '$.id') AS itemId,
             json_extract(payload_json, '$.updatedAt') AS at,
-            json_extract(payload_json, '$.startedAt') AS startedAt,
             json_extract(payload_json, '$.completedAt') AS completedAt,
             length(json_extract(payload_json, '$.text')) AS chars
      FROM orchestration_events
@@ -101,24 +100,25 @@ function readCodexResponseTiming(db, threadId, runId) {
     const ts = Date.parse(item.at);
     if (!item.itemId || !Number.isFinite(ts)) continue;
     if (!firstAssistantTextAt) firstAssistantTextAt = item.at;
-    const startedAt = Date.parse(item.startedAt);
-    if (!Number.isFinite(startedAt)) continue;
-    const completedAt = Date.parse(item.completedAt);
-    const lastAt = Number.isFinite(completedAt) ? completedAt : ts;
-    // Some Codex conversations persist only the final text snapshot.
-    const previous = streams.get(item.itemId);
-    if (!previous || item.chars > previous.chars) {
-      streams.set(item.itemId, { startedAt, lastAt, chars: item.chars });
+    const stream = streams.get(item.itemId);
+    if (!stream) {
+      streams.set(item.itemId, { firstAt: ts, firstChars: item.chars, lastAt: ts, chars: item.chars, complete: Boolean(item.completedAt) });
+    } else if (!stream.complete) {
+      if (item.chars > stream.chars && ts > stream.lastAt) {
+        stream.lastAt = ts;
+        stream.chars = item.chars;
+      }
+      stream.complete = Boolean(item.completedAt);
     }
   }
 
   let streamSec = 0;
   let streamedChars = 0;
   for (const stream of streams.values()) {
-    const duration = (stream.lastAt - stream.startedAt) / 1000;
+    const duration = (stream.lastAt - stream.firstAt) / 1000;
     if (duration < 0.05) continue;
     streamSec += duration;
-    streamedChars += stream.chars;
+    streamedChars += stream.chars - stream.firstChars;
   }
   // Convert growing text to an approximate token count over the same time spans.
   return { firstAssistantTextAt, streamSec, streamingTps: streamSec > 0 ? streamedChars / 3 / streamSec : null };
@@ -163,7 +163,6 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
       let latestRun = null;
       let runCount = 0;
       let lastTurnDurationSec = null;
-      let staleRunEndMs = null;
       let latestProviderThreadEvt = null;
       try {
         const runCntRow = db
@@ -189,7 +188,6 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
               .get(threadId);
             const lastActMs = Date.parse(actRow?.occurred_at);
             if (Number.isFinite(lastActMs) && Date.now() - lastActMs > STALE_RUN_IDLE_MS) {
-              staleRunEndMs = lastActMs;
               latestRun = { ...latestRun, status: 'stale', completedAt: new Date(lastActMs).toISOString() };
             }
           }
@@ -280,8 +278,9 @@ export function resolveThreadContext(threadId, customStateDbPath = null) {
           sessionRow?.provider_session_id ||
           null,
         status: latestRun?.status || sessionRow?.status || 'idle',
-        isRunning: staleRunEndMs === null && (latestRun?.status === 'running' || sessionRow?.status === 'running'),
+        isRunning: (latestRun?.status || sessionRow?.status) === 'running',
         runCount,
+        lastRunId: latestRun?.id || null,
         lastRunOrdinal: Number(latestRun?.ordinal || ptPayload?.lastRunOrdinal || 0),
         lastRunStartedAtMs: Date.parse(latestRun?.startedAt) || null,
         lastRunCompletedAtMs: Date.parse(latestRun?.completedAt) || null,
@@ -543,8 +542,9 @@ export function parseCodexSessionMetrics(sessionId, customDirs = null) {
     let taskStarted = false;
     let taskId = null;
     let taskTiming = null;
+    let turnCompletedAtMs = null;
     let turnStepCount = 0;
-    let prevTurnCtx = 0;
+    let prevTurnCtx = null;
     let model = null;
 
     for (const line of lines) {
@@ -566,14 +566,17 @@ export function parseCodexSessionMetrics(sessionId, customDirs = null) {
         turnStartTs = Number.isFinite(ts) ? ts : null;
         turnSampleTs = null;
         turnStartUsage = latestTotal;
-        prevTurnCtx = Number(latestLast?.input_tokens || 0);
+        prevTurnCtx = latestLast?.input_tokens ?? null;
         taskStarted = startsTask;
         taskId = startsTask ? event.turn_id : null;
         taskTiming = null;
+        turnCompletedAtMs = null;
       }
-      if (event?.type === 'task_complete' && (!taskId || !event.turn_id || taskId === event.turn_id)) {
+      if ((event?.type === 'task_complete' || event?.type === 'turn_aborted') &&
+          (!taskId || !event.turn_id || taskId === event.turn_id)) {
         taskStarted = false;
         taskTiming = event;
+        turnCompletedAtMs = Number.isFinite(ts) ? ts : null;
       }
       if (event?.type === 'token_count') {
         const info = event.info;
@@ -621,12 +624,12 @@ export function parseCodexSessionMetrics(sessionId, customDirs = null) {
     const thinkPct = effectiveOut > 0 ? Math.min(100, Math.round((effectiveReason / effectiveOut) * 100)) : null;
     const respPct = thinkPct !== null ? 100 - thinkPct : null;
 
-    const turnCacheRatePct = lastIn > 0 ? (lastCache / lastIn) * 100 : null;
+    const turnCacheRatePct = turnStepCount > 0 && lastIn > 0 ? (lastCache / lastIn) * 100 : null;
     const avgCacheRatePct = totalIn > 0 ? (totalCache / totalIn) * 100 : null;
 
-    const ctxUsed = lastIn;
+    const ctxUsed = Number.isFinite(latestLast?.input_tokens) ? lastIn : null;
     const ctxMax = ctxWindow || inferContextWindowForModel(model);
-    const ctxPct = ctxMax > 0 ? Math.min(100, (ctxUsed / ctxMax) * 100) : 0;
+    const ctxPct = ctxMax > 0 ? Math.min(100, ((ctxUsed ?? 0) / ctxMax) * 100) : 0;
 
     const sampledElapsedSec =
       turnStartTs !== null && turnSampleTs !== null && turnSampleTs > turnStartTs
@@ -634,13 +637,13 @@ export function parseCodexSessionMetrics(sessionId, customDirs = null) {
         : null;
     const durationMs = taskTiming?.duration_ms;
     const ttftMs = taskTiming?.time_to_first_token_ms;
-    const turnElapsedSec = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : sampledElapsedSec;
+    const completedElapsedSec = Number.isFinite(durationMs) && durationMs > 0
+      ? durationMs / 1000
+      : turnStartTs !== null && turnCompletedAtMs !== null && turnCompletedAtMs >= turnStartTs
+        ? (turnCompletedAtMs - turnStartTs) / 1000
+        : null;
+    const turnElapsedSec = completedElapsedSec ?? sampledElapsedSec;
     const ttftSec = Number.isFinite(ttftMs) && ttftMs > 0 ? ttftMs / 1000 : null;
-    // The interval after TTFT can contain tool waits in a multi-call turn.
-    const streamSec = turnStepCount === 1 && ttftSec !== null && turnElapsedSec > ttftSec
-      ? turnElapsedSec - ttftSec
-      : null;
-    const streamingTps = streamSec > 0.05 && effectiveOut > 0 ? effectiveOut / streamSec : null;
     const e2eTps = turnElapsedSec && turnElapsedSec > 0.1 && effectiveOut > 0 ? effectiveOut / turnElapsedSec : null;
 
     const data = {
@@ -649,16 +652,17 @@ export function parseCodexSessionMetrics(sessionId, customDirs = null) {
       rateLimits: latestRateLimits,
       currentTurn: {
         turnIndex: Math.max(1, turnCount),
-        stepCount: Math.max(1, turnStepCount),
+        stepCount: turnStepCount,
         startedAtMs: turnStartTs,
+        completedAtMs: turnCompletedAtMs,
         elapsedSec: turnElapsedSec,
-        streamingTps,
-        streamingEstimated: streamingTps !== null,
+        streamingTps: null,
         e2eTps,
         ttftSec,
-        streamSec,
+        streamSec: null,
         totalSec: turnElapsedSec,
-        netDeltaTok: Math.max(0, ctxUsed - prevTurnCtx + effectiveOut),
+        netDeltaTok: turnStepCount > 0 && ctxUsed !== null && Number.isFinite(prevTurnCtx)
+          ? ctxUsed - prevTurnCtx : null,
         cacheRatePct: turnCacheRatePct,
         thinkTok: effectiveReason,
         respTok: effectiveResp,
@@ -829,6 +833,57 @@ export function parseClaudeSessionMetrics(sessionId, customDirs = null) {
   }
 }
 
+function emptyTurn(turnIndex, totalSec) {
+  return {
+    turnIndex,
+    stepCount: 0,
+    elapsedSec: totalSec,
+    streamingTps: null,
+    e2eTps: null,
+    ttftSec: null,
+    streamSec: null,
+    totalSec,
+    netDeltaTok: null,
+    cacheRatePct: null,
+    thinkTok: null,
+    respTok: null,
+    outTok: null,
+    thinkPct: null,
+    respPct: null,
+    thinkUnreported: true
+  };
+}
+
+function mergeCodexRun(parsed, ctx) {
+  const turn = parsed.currentTurn;
+  const { lastRunStartedAtMs, lastRunCompletedAtMs, lastTurnDurationSec, codexResponseTiming } = ctx;
+  if (lastRunStartedAtMs === null || turn.startedAtMs === null) return;
+  const matchesRun = turn.startedAtMs >= lastRunStartedAtMs - 2000 &&
+    turn.startedAtMs <= (lastRunCompletedAtMs ?? Date.now()) &&
+    (turn.completedAtMs === null || turn.completedAtMs > lastRunStartedAtMs);
+  if (!matchesRun) {
+    const turnIndex = turn.turnIndex + Number(turn.startedAtMs < lastRunStartedAtMs);
+    parsed.currentTurn = emptyTurn(turnIndex, lastTurnDurationSec);
+    return;
+  }
+  if (turn.completedAtMs === null && lastTurnDurationSec !== null) {
+    turn.elapsedSec = lastTurnDurationSec;
+    turn.totalSec = lastTurnDurationSec;
+    turn.e2eTps = turn.outTok > 0 && lastTurnDurationSec > 0.1 ? turn.outTok / lastTurnDurationSec : null;
+  }
+  if (!codexResponseTiming) return;
+  const { firstAssistantTextAt, streamSec, streamingTps } = codexResponseTiming;
+  const firstTextMs = Date.parse(firstAssistantTextAt);
+  if (firstTextMs >= lastRunStartedAtMs) {
+    turn.firstVisibleSec = (firstTextMs - lastRunStartedAtMs) / 1000;
+  }
+  if (streamingTps > 0) {
+    turn.streamingTps = streamingTps;
+    turn.streamSec = streamSec;
+    turn.streamingEstimated = true;
+  }
+}
+
 /**
  * Unified telemetry entry point for any T3 Code threadId.
  */
@@ -870,24 +925,12 @@ export function getThreadTelemetry(threadId, opts = {}) {
     }
   }
 
-  if (parsed?.source === 'codex-jsonl' && ctx.codexResponseTiming) {
-    const turn = parsed.currentTurn;
-    const { firstAssistantTextAt, streamSec, streamingTps } = ctx.codexResponseTiming;
-    const firstTextMs = Date.parse(firstAssistantTextAt);
-    if (turn.ttftSec === null && turn.startedAtMs !== null && Number.isFinite(firstTextMs) && firstTextMs >= turn.startedAtMs) {
-      turn.ttftSec = (firstTextMs - turn.startedAtMs) / 1000;
-      turn.ttftEstimated = true;
-    }
-    if (turn.streamingTps === null && streamingTps > 0) {
-      turn.streamingTps = streamingTps;
-      turn.streamSec = streamSec;
-      turn.streamingEstimated = true;
-    }
-  }
+  if (parsed?.source === 'codex-jsonl') mergeCodexRun(parsed, ctx);
 
   // Merge statev2 contextUsage when parsed metrics lack or have stale context ceiling
   if (parsed && ctx.contextUsage) {
-    if (!parsed.session.ctxUsedTok || ctx.contextUsage.usedTokens > parsed.session.ctxUsedTok) {
+    const usedTokens = parsed.session.ctxUsedTok;
+    if (parsed.source === 'codex-jsonl' ? usedTokens === null : ctx.contextUsage.usedTokens > usedTokens) {
       parsed.session.ctxUsedTok = ctx.contextUsage.usedTokens;
     }
     if (ctx.contextUsage.maxTokens > 0) {
@@ -900,35 +943,18 @@ export function getThreadTelemetry(threadId, opts = {}) {
 
   // Universal fallback using statev2.sqlite contextUsage & run count
   if (!parsed && (ctx.contextUsage || ctx.runCount > 0)) {
-    const used = ctx.contextUsage?.usedTokens || 0;
+    const used = ctx.contextUsage?.usedTokens ?? null;
     const max = ctx.contextUsage?.maxTokens || inferContextWindowForModel(ctx.model);
     parsed = {
       source: 't3-sqlite-fallback',
       model: ctx.model,
-      currentTurn: {
-        turnIndex: Math.max(1, ctx.lastRunOrdinal || ctx.runCount || 1),
-        stepCount: 1,
-        elapsedSec: ctx.lastTurnDurationSec,
-        streamingTps: null,
-        e2eTps: null,
-        ttftSec: null,
-        streamSec: null,
-        totalSec: ctx.lastTurnDurationSec,
-        netDeltaTok: null,
-        cacheRatePct: null,
-        thinkTok: null,
-        respTok: null,
-        outTok: null,
-        thinkPct: null,
-        respPct: null,
-        thinkUnreported: true
-      },
+      currentTurn: emptyTurn(Math.max(1, ctx.lastRunOrdinal || ctx.runCount || 1), ctx.lastTurnDurationSec),
       session: {
         turnCount: Math.max(1, ctx.runCount || 1),
         callCount: Math.max(1, ctx.runCount || 1),
         ctxUsedTok: used,
         ctxMaxTok: max,
-        ctxPct: max > 0 ? Math.min(100, (used / max) * 100) : 0,
+        ctxPct: max > 0 && used !== null ? Math.min(100, (used / max) * 100) : 0,
         avgCacheRatePct: null,
         totalInTok: null,
         totalCacheReadTok: null,

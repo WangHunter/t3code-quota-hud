@@ -18,6 +18,34 @@ test('local Codex quota uses account limits, actual durations, and absent reset 
   assert.equal(normalizeCodexQuota({ rateLimits: {} }), null);
 });
 
+test('Codex reset credits use the account count and the earliest available expiry', () => {
+  const rateLimits = { primary: { usedPercent: 12 }, credits: { hasCredits: true, balance: '25' } };
+  const read = (rateLimitResetCredits) => normalizeCodexQuota({ rateLimits, rateLimitResetCredits }, NOW).resetCredits;
+  const expiry = NOW / 1000 + 3600;
+  const credits = [
+    { status: 'available', resetType: 'codexRateLimits', expiresAt: expiry + 3600 },
+    { status: 'available', resetType: 'codexRateLimits', expiresAt: null },
+    { status: 'redeemed', resetType: 'codexRateLimits', expiresAt: expiry - 1800 },
+    { status: 'available', resetType: 'codexRateLimits', expiresAt: expiry }
+  ];
+  assert.deepEqual(read({ availableCount: 3, credits }), {
+    availableCount: 3, nextExpiryMs: expiry * 1000, resetType: 'codexRateLimits'
+  });
+  assert.deepEqual(read({ availableCount: 5, credits }), {
+    availableCount: 5, nextExpiryMs: expiry * 1000, resetType: null
+  });
+  assert.deepEqual(read({ availableCount: 1, credits: null }), {
+    availableCount: 1, nextExpiryMs: null, resetType: null
+  });
+  assert.deepEqual(read({ availableCount: 1, credits: [] }), {
+    availableCount: 1, nextExpiryMs: null, resetType: null
+  });
+  assert.equal(read({ availableCount: 0, credits }), null);
+  assert.equal(read({ availableCount: -1, credits }), null);
+  assert.equal(read({ availableCount: '1', credits }), null);
+  assert.equal(read(undefined), null);
+});
+
 test('local Antigravity quota preserves both pools and treats the epoch timestamp as idle', () => {
   const result = normalizeAntigravityCliQuota({ command: { name: 'usage', data: { groups: [
     { name: 'Gemini Models', buckets: [
@@ -38,7 +66,10 @@ test('quota reader coalesces requests, throttles manual probes, and retains last
   let now = NOW;
   let calls = 0;
   let complete;
-  const sample = { driver: 'codex', windows: [{ remainingPct: 79 }] };
+  const sample = {
+    driver: 'codex', windows: [{ remainingPct: 79 }],
+    resetCredits: { availableCount: 1, nextExpiryMs: NOW + 3_600_000, resetType: 'codexRateLimits' }
+  };
   const read = createQuotaReader({
     readers: { codex: () => {
       calls += 1;

@@ -15,6 +15,23 @@ const FALLBACK_REFRESH_MS = 15_000;
 const WEEK_MINS = 7 * 24 * 60;
 const MONTH_MINS = 30 * 24 * 60;
 
+function normalizeResetCredits(summary) {
+  const availableCount = summary?.availableCount;
+  if (!Number.isSafeInteger(availableCount) || availableCount <= 0) return null;
+  const credits = Array.isArray(summary.credits)
+    ? summary.credits.filter((credit) => credit?.status === 'available')
+    : [];
+  const expiries = credits.map(({ expiresAt }) =>
+    Number.isFinite(expiresAt) && expiresAt > 0 ? new Date(expiresAt * 1000).getTime() : NaN
+  ).filter(Number.isFinite);
+  return {
+    availableCount,
+    nextExpiryMs: expiries.length ? Math.min(...expiries) : null,
+    resetType: credits.length === availableCount && credits.every(({ resetType }) => resetType === 'codexRateLimits')
+      ? 'codexRateLimits' : null
+  };
+}
+
 export function normalizeCodexQuota(payload, now = Date.now()) {
   const limits = payload?.rateLimitsByLimitId?.codex || payload?.rateLimits;
   if (limits?.limitId && limits.limitId !== 'codex') return null;
@@ -35,7 +52,11 @@ export function normalizeCodexQuota(payload, now = Date.now()) {
   });
   const [account] = normalizeProvidersQuota([{
     instanceId: 'codex', driver: 'codex', displayName: 'ChatGPT',
-    usageLimits: { windows, checkedAt: new Date(now).toISOString() }
+    usageLimits: {
+      windows,
+      checkedAt: new Date(now).toISOString(),
+      resetCredits: normalizeResetCredits(payload?.rateLimitResetCredits)
+    }
   }]);
   if (!account) return null;
   for (const window of account.windows) {

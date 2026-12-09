@@ -54,14 +54,15 @@
     pendingOpenAnalytics: 0,
     pendingRestoreScrollTop: 0,
     taUi: A ? A.createDefaultAnalyticsState(config) : null,
-    // Frontend live stream observer (fills TTFT / streaming tok/s for Codex/Claude too)
+    // Frontend timing fallback for drivers without native response timing.
     streamTracker: {
       active: false,
+      runId: null,
       startedAt: 0,
       firstChunkAt: 0,
       initialChars: 0,
       latestChars: 0,
-      lastResult: null // { threadId, ttftSec, streamSec, totalSec, streamingTps, e2eTps }
+      lastResult: null
     }
   };
 
@@ -93,6 +94,10 @@
       quotaTitle: '订阅额度总览',
       quotaRemaining: (pct) => `剩余 ${pct}%`,
       quotaUpdated: (age) => `${age}更新`,
+      resetCredits: '重置卡',
+      resetCreditsCount: (count) => `剩余 ${count} 张`,
+      resetCreditsScope: 'Codex 额度',
+      resetCreditsExpiry: (date) => `最早 ${date} 到期`,
       otherModels: '其他模型',
       activeTag: '当前',
       pin: '锁定',
@@ -116,6 +121,8 @@
       ttftEstimateHint: '根据本地记录的首段响应估算',
       firstCallTtft: '首调用 TTFT',
       firstCallTtftHint: '本轮第一次模型调用的首 Token 等待时间',
+      firstVisibleResponse: '首段可见响应',
+      firstVisibleResponseHint: '从本轮开始到本机记录首段可见消息的时间',
       cumulativeGeneration: '累计生成',
       openUsage: '原生用量',
       openAnalytics: 'Token 统计',
@@ -142,6 +149,7 @@
       streamDur: '流式',
       totalDur: '总计',
       netDelta: '本轮净增',
+      contextDelta: '上下文变化',
       cacheRate: '缓存率',
       outRatio: '输出比例',
       thinking: '思考链',
@@ -371,6 +379,10 @@
       resetWeeklyPrefix: 'Weekly ',
       reset5hPrefix: '5h limit ',
       quotaTitle: 'Subscription Quotas',
+      resetCredits: 'Reset Credits',
+      resetCreditsCount: (count) => `${count} left`,
+      resetCreditsScope: 'Codex limits',
+      resetCreditsExpiry: (date) => `First expiry ${date}`,
       quotaRemaining: (pct) => `${pct}% remaining`,
       quotaUpdated: (age) => `Updated ${age}`,
       otherModels: 'Other models',
@@ -396,6 +408,8 @@
       ttftEstimateHint: 'Estimated from the first locally recorded response',
       firstCallTtft: 'First call TTFT',
       firstCallTtftHint: 'Time to first token for the first model call in this turn',
+      firstVisibleResponse: 'First visible reply',
+      firstVisibleResponseHint: 'Time until the first visible reply was recorded for this turn',
       cumulativeGeneration: 'Total generation',
       openUsage: 'Native Usage',
       openAnalytics: 'Token Stats',
@@ -422,6 +436,7 @@
       streamDur: 'Stream',
       totalDur: 'Total',
       netDelta: 'Turn Delta',
+      contextDelta: 'Context Change',
       cacheRate: 'Cache',
       outRatio: 'Output Split',
       thinking: 'Thinking',
@@ -1022,24 +1037,35 @@
 
   function tickStreamObserver() {
     const tr = state.streamTracker;
+    const context = state.telemetry?.context;
+    if (context?.driver === 'codex' || context?.driver === 'antigravity') {
+      tr.active = false;
+      tr.lastResult = null;
+      return;
+    }
     const isNowStreaming = detectStreamingState();
+    if (!isNowStreaming && !tr.active) return;
+    const runId = context?.isRunning ? context.lastRunId ?? null : null;
     const chars = countAssistantChars();
     const now = performance.now();
 
-    if (isNowStreaming && !tr.active) {
+    if (isNowStreaming && (!tr.active || (runId && tr.runId && runId !== tr.runId))) {
       tr.active = true;
+      tr.runId = runId;
       tr.startedAt = now;
       tr.firstChunkAt = 0;
       tr.initialChars = chars;
       tr.latestChars = chars;
-    } else if (isNowStreaming && tr.active) {
+      tr.lastResult = null;
+    } else if (isNowStreaming) {
+      tr.runId ??= runId;
       if (chars > tr.initialChars && tr.firstChunkAt === 0) {
         tr.firstChunkAt = now;
       }
       if (chars > tr.latestChars) {
         tr.latestChars = chars;
       }
-    } else if (!isNowStreaming && tr.active) {
+    } else {
       tr.active = false;
       const totalSec = Math.max(0.05, (now - tr.startedAt) / 1000);
       const ttftSec = tr.firstChunkAt > tr.startedAt ? (tr.firstChunkAt - tr.startedAt) / 1000 : null;
@@ -1049,6 +1075,7 @@
       const estTok = deltaChars > 10 ? deltaChars / 3.0 : 0;
       tr.lastResult = {
         threadId: state.threadId,
+        runId: tr.runId,
         ttftSec,
         streamSec,
         totalSec,
@@ -1455,6 +1482,27 @@
     return stale ? meta + content : content + meta;
   }
 
+  function renderQuotaResetCredits(account, tr, now, locale) {
+    const credits = account.resetCredits;
+    if (!Number.isSafeInteger(credits?.availableCount) || credits.availableCount <= 0) return '';
+    const scope = credits.resetType === 'codexRateLimits' ? tr.resetCreditsScope : '';
+    const expiry = new Date(credits.nextExpiryMs ?? NaN);
+    const expiryLabel = Number.isFinite(expiry.getTime()) ? new Intl.DateTimeFormat(locale, {
+      ...(expiry.getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}),
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).format(expiry) : '';
+    return `<section class="t3lui-pop-reset-credits" aria-label="${esc(tr.resetCredits)}">
+      <div class="t3lui-pop-reset-credits-head">
+        <strong>${esc(tr.resetCredits)}</strong>
+        <span class="t3lui-pop-reset-credits-count">${esc(tr.resetCreditsCount(credits.availableCount.toLocaleString(locale)))}</span>
+      </div>
+      ${scope || expiryLabel ? `<div class="t3lui-pop-reset-credits-meta">
+        ${scope ? `<span>${esc(scope)}</span>` : ''}
+        ${expiryLabel ? `<time datetime="${expiry.toISOString()}">${esc(tr.resetCreditsExpiry(expiryLabel))}</time>` : ''}
+      </div>` : ''}
+    </section>`;
+  }
+
   function renderQuotaPopover(popEl) {
     const tr = t();
     const now = Date.now();
@@ -1501,7 +1549,7 @@
                   </button>
                 </div>
                 ${renderQuotaAccountBody(acc, tr, now, locale)}
-              </div></div>`;
+              </div>${renderQuotaResetCredits(acc, tr, now, locale)}</div>`;
             })
             .join('');
 
@@ -1878,12 +1926,12 @@
   // ==========================================================================
 
   function getMergedTelemetry() {
-    const m = state.telemetry?.metrics;
-    const antigravity = m?.source === 'antigravity-sqlite';
+    const { context, metrics: m } = state.telemetry || {};
+    const { active, lastResult } = state.streamTracker;
     const lr =
-      !antigravity && state.streamTracker.lastResult && state.streamTracker.lastResult.threadId === state.threadId
-        ? state.streamTracker.lastResult
-        : null;
+      context?.driver !== 'codex' && context?.driver !== 'antigravity' &&
+      !context?.isRunning && !active && lastResult?.threadId === state.threadId &&
+      lastResult.runId === (context?.lastRunId ?? null) ? lastResult : null;
     if (!m && !lr) return null;
 
     const ct = m?.currentTurn || {};
@@ -1903,6 +1951,7 @@
       e2eEstimated: e2eTps !== null && ct.e2eTps == null,
       ttftSec,
       ttftEstimated: ttftSec !== null && (ct.ttftSec == null || ct.ttftEstimated),
+      firstVisibleSec: ct.firstVisibleSec ?? null,
       streamSec: ct.streamSec ?? lr?.streamSec ?? null,
       streamDurationEstimated: ct.streamSec == null ? lr?.streamSec != null : ct.streamingEstimated,
       totalSec: ct.totalSec ?? lr?.totalSec ?? null,
@@ -1913,7 +1962,7 @@
       thinkUnreported: Boolean(ct.thinkUnreported),
       turnCount: ss.turnCount ?? 1,
       callCount: ss.callCount ?? 1,
-      ctxUsedTok: ss.ctxUsedTok ?? 0,
+      ctxUsedTok: ss.ctxUsedTok ?? null,
       ctxMaxTok: ss.ctxMaxTok ?? 0,
       ctxPct: ss.ctxPct ?? 0,
       avgCacheRatePct: ss.avgCacheRatePct ?? null
@@ -1929,9 +1978,14 @@
     }
 
     const antigravity = tm.source === 'antigravity-sqlite';
-    const ttftLabel = antigravity ? tr.firstCallTtft : 'TTFT';
-    const ttftHint = antigravity ? tr.firstCallTtftHint : tm.ttftEstimated ? tr.ttftEstimateHint : '';
+    const firstVisible = tm.ttftSec === null && tm.firstVisibleSec !== null;
+    const responseStartLabel = antigravity ? tr.firstCallTtft : firstVisible ? tr.firstVisibleResponse : 'TTFT';
+    const responseStartHint = antigravity ? tr.firstCallTtftHint : firstVisible
+      ? tr.firstVisibleResponseHint : tm.ttftEstimated ? tr.ttftEstimateHint : '';
     const streamLabel = antigravity ? tr.cumulativeGeneration : tr.streamDur;
+    const deltaLabel = tm.source === 'codex-jsonl' ? tr.contextDelta : tr.netDelta;
+    const delta = tm.netDeltaTok;
+    const deltaText = delta === null ? '--' : `${delta < 0 ? '−' : delta > 0 ? '+' : ''}${fmtTok(Math.abs(delta))}`;
     const ctxLvl = tm.ctxPct >= 85 ? 'crit' : tm.ctxPct >= 65 ? 'warn' : 'ok';
     const ratioHtml =
       tm.thinkPct !== null && tm.respPct !== null
@@ -1954,7 +2008,7 @@
         <div class="t3lui-tm-row">
           <span class="t3lui-tm-k">${esc(tr.speed)}</span>
           <span class="t3lui-tm-v">
-            <span${tm.streamingEstimated ? ` title="${esc(tr.streamEstimateHint)}"` : ''}>${esc(tr.streaming)} ${esc(fmtTps(tm.streamingTps))}</span>
+            <span${tm.streamingEstimated ? ` title="${esc(tr.streamEstimateHint)}"` : ''}>${esc(tr.streaming)} ${tm.streamingEstimated ? '≈' : ''}${esc(fmtTps(tm.streamingTps))}</span>
             <span class="t3lui-tm-sep">|</span>
             <span>${esc(tr.e2e)} ${tm.e2eEstimated ? '≈' : ''}${esc(fmtTps(tm.e2eTps))}</span>
           </span>
@@ -1962,7 +2016,7 @@
         <div class="t3lui-tm-row">
           <span class="t3lui-tm-k">${esc(tr.latency)}</span>
           <span class="t3lui-tm-v">
-            <span${ttftHint ? ` title="${esc(ttftHint)}"` : ''}>${esc(ttftLabel)} ${esc(fmtSec(tm.ttftSec))}</span>
+            <span${responseStartHint ? ` title="${esc(responseStartHint)}"` : ''}>${esc(responseStartLabel)} ${esc(fmtSec(tm.ttftSec ?? tm.firstVisibleSec))}</span>
             <span class="t3lui-tm-sep">|</span>
             <span${tm.streamDurationEstimated ? ` title="${esc(tr.streamEstimateHint)}"` : ''}>${esc(streamLabel)} ${esc(fmtSec(tm.streamSec))}</span>
             <span class="t3lui-tm-sep">|</span>
@@ -1970,9 +2024,9 @@
           </span>
         </div>
         <div class="t3lui-tm-row">
-          <span class="t3lui-tm-k">${esc(tr.netDelta)}</span>
+          <span class="t3lui-tm-k">${esc(deltaLabel)}</span>
           <span class="t3lui-tm-v">
-            <span>${tm.netDeltaTok !== null ? `+${fmtTok(tm.netDeltaTok)}` : '--'}</span>
+            <span>${deltaText}</span>
             ${
               tm.cacheRatePct !== null
                 ? `<span class="t3lui-cache-chip">${esc(tr.cacheRate)} ${tm.cacheRatePct.toFixed(1)}%</span>`
@@ -1991,10 +2045,10 @@
         <span class="t3lui-pop-sub">${esc(tr.sessionMeta(tm.turnCount, tm.callCount))}</span>
       </div>
       <div class="t3lui-tm-ctx-row">
-        <div class="t3lui-tm-ctx-left">
+        ${tm.ctxUsedTok === null ? `<span class="t3lui-tm-k">${esc(tr.ctxLabel)} --</span>` : `<div class="t3lui-tm-ctx-left">
           <div class="t3lui-tm-ctx-bar"><div class="t3lui-tm-ctx-fill" data-level="${ctxLvl}" style="width:${Math.max(2, Math.round(tm.ctxPct))}%"></div></div>
           <span class="t3lui-tm-ctx-text">${fmtTok(tm.ctxUsedTok)}/${fmtCtxMax(tm.ctxMaxTok)} (${Math.round(tm.ctxPct)}%)</span>
-        </div>
+        </div>`}
         ${
           tm.avgCacheRatePct !== null
             ? `<span class="t3lui-tm-avg-cache">${esc(tr.avgCache)} <strong>${tm.avgCacheRatePct.toFixed(1)}%</strong></span>`

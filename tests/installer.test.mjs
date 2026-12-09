@@ -313,6 +313,7 @@ test('evaluateColdStartRelaunchDecision enforces startup window, WAL write, and 
 test('theme.css and runtime.js enforce design-taste visual rules (no violet/lavender, focus-visible, reduced-motion)', () => {
   const themeCss = fs.readFileSync(new URL('../core/theme.css', import.meta.url), 'utf8');
   const runtimeJs = fs.readFileSync(new URL('../core/runtime.js', import.meta.url), 'utf8');
+  assert.ok(!themeCss.startsWith('\uFEFF'), 'theme.css must not start with UTF-8 BOM (breaks first :root rule)');
   assert.ok(!themeCss.toLowerCase().includes('#a855f7'));
   assert.ok(!themeCss.toLowerCase().includes('#818cf8'));
   assert.ok(!runtimeJs.toLowerCase().includes('#a855f7'));

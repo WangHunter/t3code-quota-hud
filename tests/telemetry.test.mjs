@@ -84,8 +84,8 @@ test('Codex task events provide current-turn throughput and completion timings',
     fs.writeFileSync(fp, rows.join('\n') + '\n');
     const first = parseCodexSessionMetrics(sid, [tmpDir]).currentTurn;
     assert.equal(first.turnIndex, 1);
-    assert.equal(first.streamingTps, 20);
-    assert.equal(first.streamingEstimated, true);
+    assert.equal(first.streamingTps, null);
+    assert.equal(first.streamSec, null);
     assert.equal(first.ttftSec, 2);
     assert.equal(first.totalSec, 5);
 
@@ -104,6 +104,107 @@ test('Codex task events provide current-turn throughput and completion timings',
     assert.equal(second.streamingTps, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Codex telemetry follows the matching run and uses observed text growth and context', {
+  skip: !hasSqliteSupport()
+}, async (testContext) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3lui-codex-run-'));
+  const stateDbPath = path.join(dir, 'state.sqlite');
+  const db = new DatabaseSync(stateDbPath);
+  const threadId = 'local-thread';
+  const nativeId = '44444444-4444-4444-8444-444444444444';
+  const rollout = path.join(dir, `rollout-${nativeId}.jsonl`);
+  const start = Date.parse('2026-12-06T09:00:00Z');
+  const timestamp = (ms) => new Date(start + ms).toISOString();
+  let now = start + 82_000;
+  testContext.mock.method(Date, 'now', () => now);
+  const event = (ms, type, fields = {}) => JSON.stringify({
+    timestamp: timestamp(ms), type: 'event_msg', payload: { type, ...fields }
+  });
+  const count = (ms, input, totalOutput, total) => event(ms, 'token_count', {
+    info: {
+      total_token_usage: { total_tokens: total, output_tokens: totalOutput },
+      last_token_usage: { input_tokens: input },
+      model_context_window: 875_900
+    }
+  });
+  try {
+    db.exec(`
+      CREATE TABLE projection_threads (thread_id, title, model_selection_json, updated_at);
+      CREATE TABLE projection_thread_sessions (
+        thread_id, status, provider_name, provider_session_id, provider_thread_id, provider_instance_id, active_turn_id
+      );
+      CREATE TABLE orchestration_v2_projection_provider_threads (
+        thread_id, provider_thread_id, provider, driver, provider_instance_id, provider_session_id, payload_json, updated_at
+      );
+      CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, stream_id, event_type, occurred_at, payload_json);
+    `);
+    db.prepare('INSERT INTO projection_thread_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      threadId, 'running', 'codex', null, nativeId, null, null
+    );
+    const insert = db.prepare('INSERT INTO orchestration_events (stream_id, event_type, occurred_at, payload_json) VALUES (?, ?, ?, ?)');
+    const put = (ms, type, data) => insert.run(threadId, type, timestamp(ms), JSON.stringify(data));
+    const writeText = (id, at, chars, completedAt = null) => put(at, 'turn-item.updated', {
+      id, runId: 'shown-run', type: 'assistant_message', text: 'x'.repeat(chars), startedAt: timestamp(at - 64),
+      updatedAt: timestamp(at), completedAt: completedAt === null ? null : timestamp(completedAt)
+    });
+    const read = () => getThreadTelemetry(threadId, { stateDbPath, codexDirs: [dir] });
+    put(0, 'run.updated', { id: 'shown-run', ordinal: 11, status: 'running', startedAt: timestamp(0) });
+    put(20_000, 'provider-thread.updated', { contextUsage: { usedTokens: 128_119, maxTokens: 875_900 } });
+    writeText('progress', 22_320, 36, 22_320);
+    fs.writeFileSync(rollout, [
+      event(-20_000, 'task_started', { turn_id: 'earlier' }),
+      count(-10_000, 127_464, 1_000, 128_464),
+      event(-5_000, 'task_complete', { turn_id: 'earlier' }),
+      event(0, 'task_started', { turn_id: 'shown' }),
+      count(79_192, 41_952, 3_943, 173_359)
+    ].join('\n') + '\n');
+
+    const running = read();
+    assert.equal(running.context.lastRunId, 'shown-run');
+    const active = running.metrics;
+    assert.equal(active.currentTurn.streamingTps, null);
+    assert.equal(active.currentTurn.streamSec, null);
+    assert.equal(active.currentTurn.ttftSec, null);
+    assert.equal(active.currentTurn.firstVisibleSec, 22.32);
+    assert.equal(active.currentTurn.totalSec, 82);
+    assert.equal(active.currentTurn.e2eTps, 2943 / 82);
+    assert.equal(active.session.ctxUsedTok, 41_952);
+    assert.equal(active.currentTurn.netDeltaTok, 41_952 - 127_464);
+
+    writeText('reply', 250_000, 12);
+    writeText('reply', 251_000, 42);
+    writeText('reply', 255_000, 42, 255_000);
+    fs.appendFileSync(rollout, event(258_737, 'task_complete', {
+      turn_id: 'shown', duration_ms: 258_737, time_to_first_token_ms: 9_636
+    }) + '\n');
+    put(258_900, 'run.updated', { id: 'shown-run', ordinal: 11, status: 'completed', startedAt: timestamp(0), completedAt: timestamp(258_900) });
+    now = start + 290_000;
+    const ended = read();
+    assert.equal(ended.context.isRunning, false);
+    assert.equal(ended.metrics.currentTurn.ttftSec, 9.636);
+    assert.equal(ended.metrics.currentTurn.totalSec, 258.737);
+    assert.equal(ended.metrics.currentTurn.e2eTps, 2943 / 258.737);
+    assert.equal(ended.metrics.currentTurn.streamSec, 1);
+    assert.equal(ended.metrics.currentTurn.streamingTps, 10);
+
+    put(300_000, 'run.updated', { id: 'next-run', ordinal: 12, status: 'running', startedAt: timestamp(300_000) });
+    now = start + 302_000;
+    const queued = read();
+    assert.equal(queued.context.lastRunId, 'next-run');
+    const next = queued.metrics;
+    assert.equal(next.currentTurn.turnIndex, 3);
+    assert.equal(next.currentTurn.totalSec, 2);
+    assert.equal(next.currentTurn.streamingTps, null);
+    assert.equal(next.currentTurn.e2eTps, null);
+    assert.equal(next.currentTurn.ttftSec, null);
+    assert.equal(next.session.ctxUsedTok, 41_952);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
